@@ -53,7 +53,11 @@ Do not set these on the production viewer service:
 ## Deployment
 
 - Recommended Railway source: `ghcr.io/verygoodplugins/automem-graph-viewer:stable`
-- Fallback source-linked Railway builds: `railway.toml` uses the repo `Dockerfile`
+- Fallback source-linked Railway builds: Railway detects and builds the `Dockerfile` at the repo root
+- Railway service settings: this repo has no Railway config file, so set these on the viewer service in Railway, for image and source deploys alike:
+  - Healthcheck path: `/` (Railway does not run a health check until you set one)
+  - Restart policy: `On Failure` (Railway's default, with 10 retries, is fine)
+  - Config File path: empty. If an older source-linked service still points to `/railway.toml`, clear it before deploying a commit without that file, or the build fails.
 - Runtime server: `server.mjs` serves `dist/` with immutable cache headers on `/assets/*`
 
 Recommended AutoMem Railway project layout:
