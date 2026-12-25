@@ -61,6 +61,7 @@ import {
   DEFAULT_RELATIONSHIP_VISIBILITY,
 } from './lib/types'
 import type { GestureState } from './hooks/useHandGestures'
+import { isRelationVisible } from './lib/edgeStyles'
 import { matchesSearch } from './lib/searchMatch'
 import { hasCommandModifier, keyTakenByFocus, modalOpen, shortcutsBlocked } from './lib/shortcuts'
 
@@ -590,6 +591,7 @@ export default function App() {
   const pathfinding = usePathfinding({
     nodes: nodes as any,
     edges: filteredEdges,
+    relationshipVisibility,
   })
 
   // Time Travel
@@ -1106,7 +1108,7 @@ export default function App() {
     const { edges: scopeEdges, relationshipVisibility: shown, timeVisible, tagVisible } =
       rippleScope.current
     const drawn = scopeEdges.filter((e) => {
-      if (shown[e.type] === false) return false
+      if (!isRelationVisible(e.type, shown)) return false
       if (timeVisible && !(timeVisible.has(e.source) && timeVisible.has(e.target))) return false
       // The edge renderer keeps a link if EITHER end matches the tag filter.
       if (tagVisible && !tagVisible.has(e.source) && !tagVisible.has(e.target)) return false
@@ -1119,7 +1121,9 @@ export default function App() {
   }, [selectedId])
 
   // Found path: one pulse runs it from source to target, so the direction of
-  // the trace is visible. Re-runs when the user steps to an alternative path.
+  // the trace is visible. Keyed on the memories, not the path object, which is
+  // new on every live link: re-runs only when another path is shown (stepping to
+  // an alternative, or a hidden or new link rerouting it).
   const pathKey = pathfinding.currentPath?.path.map((step) => step.nodeId).join('\n') ?? ''
   useEffect(() => {
     if (!pathKey) {
@@ -1576,6 +1580,7 @@ export default function App() {
                 onPreviousPath={pathfinding.previousPath}
                 onCancel={pathfinding.cancelPathSelection}
                 onClear={pathfinding.clearPath}
+                hasHiddenTypes={Object.values(relationshipVisibility).includes(false)}
                 visible={
                   pathfinding.isSelectingTarget ||
                   pathfinding.hasPath ||

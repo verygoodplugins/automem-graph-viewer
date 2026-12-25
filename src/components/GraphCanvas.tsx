@@ -114,7 +114,7 @@ import {
   PinchPreSelectHighlight,
   ExpansionFrontierRing,
 } from "./SelectionHighlight";
-import { getEdgeStyle } from "../lib/edgeStyles";
+import { getEdgeStyle, isRelationVisible } from "../lib/edgeStyles";
 import { TRACE_START, TRACE_END, TRACE_PATH } from "../lib/palette";
 import { matchesSearch } from "../lib/searchMatch";
 import { getDefaultHandBridgeUrl } from "../lib/handBridge";
@@ -566,7 +566,8 @@ function Scene({
   const simRef = useRef(isSimulating);
   simRef.current = isSimulating;
 
-  // Depth-based selection dimming: auto-spotlight when a node is selected
+  // Depth-based selection dimming: auto-spotlight when a node is selected. Hops
+  // follow shown relationship types only, so nothing is lit through a hidden link.
   const focusStates = useMemo(() => {
     const result = new Map<string, NodeFocusState>();
     if (!selectedNode) {
@@ -577,6 +578,7 @@ function Scene({
     }
     const adjacency = new Map<string, Set<string>>();
     edges.forEach((e) => {
+      if (!isRelationVisible(e.type, relationshipVisibility)) return;
       if (!adjacency.has(e.source)) adjacency.set(e.source, new Set());
       if (!adjacency.has(e.target)) adjacency.set(e.target, new Set());
       adjacency.get(e.source)!.add(e.target);
@@ -635,7 +637,7 @@ function Scene({
       }
     });
     return result;
-  }, [layoutNodes, edges, selectedNode]);
+  }, [layoutNodes, edges, selectedNode, relationshipVisibility]);
 
   // Position interpolation system. The cluster force now lives in the simulation,
   // so node positions come straight from the sim — there's no post-hoc target
@@ -644,17 +646,13 @@ function Scene({
     usePositionInterpolation(layoutNodes, { lerpSpeed: 5, layoutTick });
 
   // Which node pairs have an edge ON SCREEN right now — the same three rules
-  // BatchedEdges applies (relationship toggle, time travel, tag filter; keep
-  // them in step). Activity pulses consult this at draw time, so a dot never
-  // travels along a link the user has hidden, whoever fired it.
+  // BatchedEdges applies (isRelationVisible, then time travel and the tag
+  // filter; keep those two in step). Activity pulses consult this at draw time,
+  // so a dot never travels along a link the user has hidden, whoever fired it.
   const drawnPairs = useMemo(() => {
     const pairs = new Set<string>();
     for (const edge of edges) {
-      if (
-        edge.type in relationshipVisibility &&
-        !relationshipVisibility[edge.type as keyof typeof relationshipVisibility]
-      )
-        continue;
+      if (!isRelationVisible(edge.type, relationshipVisibility)) continue;
       if (timeTravelActive && timeTravelVisibleNodes) {
         if (
           !timeTravelVisibleNodes.has(edge.source) ||
@@ -1153,16 +1151,17 @@ function Scene({
   // over to selection-focus dimming instead (one clean switch, no double-dim).
   const spotlightActive = !selectedNode && matchingIds.size > 0;
 
-  // Get connected node IDs when a node is selected
+  // Get node IDs connected by a shown link when a node is selected
   const connectedIds = useMemo(() => {
     if (!selectedNode) return new Set<string>();
     const ids = new Set<string>([selectedNode.id]);
     edges.forEach((e) => {
+      if (!isRelationVisible(e.type, relationshipVisibility)) return;
       if (e.source === selectedNode.id) ids.add(e.target);
       if (e.target === selectedNode.id) ids.add(e.source);
     });
     return ids;
-  }, [selectedNode, edges]);
+  }, [selectedNode, edges, relationshipVisibility]);
 
   // Get selected node from layout (with current position)
   const selectedLayoutNode = useMemo(() => {
@@ -1765,10 +1764,7 @@ function BatchedEdges({
     let visibleCount = 0;
 
     edges.forEach((edge) => {
-      // Known types: respect the visibility toggle. Unknown types (future backend
-      // relationship types not yet in the enum) are shown by default so they don't
-      // silently vanish from the graph.
-      if (edge.type in relationshipVisibility && !relationshipVisibility[edge.type as keyof typeof relationshipVisibility]) return;
+      if (!isRelationVisible(edge.type, relationshipVisibility)) return;
 
       const sourceNode = nodeById.get(edge.source);
       const targetNode = nodeById.get(edge.target);
@@ -2228,9 +2224,20 @@ function InstancedNodes({
     };
   }, [gl, pickTarget, onNodeHover, onClusterHover, handHoverIdRef]);
 
-  // Performance mode renders on demand, and a hover change alone touches no
-  // R3F prop, so ask for the frame that draws it.
-  useEffect(() => invalidate(), [hoveredNode, invalidate]);
+  // Performance mode renders on demand, and a hover, path or focus change alone
+  // touches no R3F prop, so ask for the frame that draws it. A relationship
+  // toggle recomputes focusStates, so this covers hidden links too.
+  useEffect(
+    () => invalidate(),
+    [
+      hoveredNode,
+      pathNodeIds,
+      pathSourceId,
+      pathTargetId,
+      focusStates,
+      invalidate,
+    ],
+  );
 
   // Refs to hold latest time travel state (needed for useFrame closure)
   const timeTravelActiveRef = useRef(timeTravelActive);

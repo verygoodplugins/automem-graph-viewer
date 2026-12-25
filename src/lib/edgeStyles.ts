@@ -1,4 +1,4 @@
-import type { RelationType } from './types'
+import type { RelationType, RelationshipVisibility } from './types'
 
 export interface EdgeStyle {
   color: string           // Hex color
@@ -140,6 +140,15 @@ export function getEdgeStyle(type: string): EdgeStyle {
         .join(' '),
     }
   )
+}
+
+/**
+ * Whether links of this type are shown: the toggles in Settings -> Relationships.
+ * A type this build does not know has no key until it is toggled, so a missing
+ * key means shown: new server types must not silently vanish.
+ */
+export function isRelationVisible(type: string, visibility: RelationshipVisibility): boolean {
+  return visibility[type as RelationType] !== false
 }
 
 /**
