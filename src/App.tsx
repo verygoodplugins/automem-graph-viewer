@@ -1220,7 +1220,7 @@ export default function App() {
   useEffect(() => {
     if (!searchScene || flashIds.current.every((id) => searchScene.lit.has(id))) return
     flashIds.current = []
-    activity.cancelGroup(RECALL_GROUP)
+    activity.cancelGroup(RECALL_GROUP, (id) => !searchScene.lit.has(id))
     setFlashCount(0)
   }, [searchScene])
   // Selecting a memory hands the scene to the hop ripple.

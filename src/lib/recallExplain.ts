@@ -298,6 +298,10 @@ interface Proof {
  * formula is not the one assumed here, and then nothing is drawn.
  */
 function fitWeights(rows: Row[], known: ScoreWeights | null): Proof {
+  // This response proves only the weights it uses. The others keep what an
+  // earlier search proved, so remembering this set never forgets that one.
+  const keepKnown = (weights: ScoreWeights): ScoreWeights =>
+    known ? { ...known, ...Object.fromEntries(active.map((key) => [key, weights[key]])) } : weights
   // A replacement can carry another memory's signals, so it never decides the
   // weights. Each is checked against them afterwards, on its own.
   const judges = rows.filter((row) => !row.replacement)
@@ -305,11 +309,11 @@ function fitWeights(rows: Row[], known: ScoreWeights | null): Proof {
   const { active, determined, solved } = solveWeights(pool)
   for (const candidate of [known, DEFAULT_WEIGHTS]) {
     if (candidate && pool.every((row) => reproduces(candidate, row))) {
-      return { weights: candidate, proven: determined, determined, active }
+      return { weights: determined ? keepKnown(candidate) : candidate, proven: determined, determined, active }
     }
   }
   if (determined && solved && pool.every((row) => reproduces(solved, row))) {
-    return { weights: solved, proven: true, determined, active }
+    return { weights: keepKnown(solved), proven: true, determined, active }
   }
   return { weights: null, proven: false, determined, active }
 }
@@ -323,8 +327,9 @@ function fitWeights(rows: Row[], known: ScoreWeights | null): Proof {
  */
 type ReplacementSlot = 'words' | 'importance' | 'unclear'
 
-function replacementSlot(response: ScoredResponse, noKeywords: boolean): ReplacementSlot {
-  if (!noKeywords) return 'words'
+function replacementSlot(response: ScoredResponse, result: ScoredResult, noKeywords: boolean): ReplacementSlot {
+  // A match in the original wording is a word match, whatever was counted.
+  if (!noKeywords || result.score_components?.original_text) return 'words'
   if (typeof response.query !== 'string') return 'unclear'
   const query = response.query.trim()
   return query === '*' || query.length < 3 ? 'importance' : 'unclear'
@@ -419,7 +424,6 @@ function explain(response: ScoredResponse, known: ScoreWeights | null): RecallEx
   const keywords = Array.isArray(response.keywords)
     ? response.keywords.filter((k): k is string => typeof k === 'string')
     : []
-  const slot = replacementSlot(response, keywords.length === 0)
   const priority = response.context_priority
   const injected = priority?.injected === true
 
@@ -431,6 +435,7 @@ function explain(response: ScoredResponse, known: ScoreWeights | null): RecallEx
   results.forEach((result, index) => {
     if (byId[result.id]) return
     const row = rows[index]
+    const slot = replacementSlot(response, result, keywords.length === 0)
     order.push(result.id)
     const score = scoreOf(result)
     if (score !== null) {
@@ -562,7 +567,12 @@ export function channelSentence(explanation: RecallExplanation): string | null {
       // importance or a tag, with no words matched at all.
       return explanation.replacement === 'rescored'
         ? 'The server picked an older memory for these results. This is the version that replaced it. The match numbers come partly from the older memory. The rest are this memory’s own.'
-        : 'The server picked an older memory for these results. This is the version that replaced it. All the numbers here, including importance and newness, are the older memory’s.'
+        : `The server picked an older memory for these results. This is the version that replaced it. ${
+            // Added after the copy, from this memory's own date.
+            explanation.signals.some((part) => part.key === 'temporal')
+              ? 'Apart from “Newest here”, all the numbers here, including importance and newness, are the older memory’s.'
+              : 'All the numbers here, including importance and newness, are the older memory’s.'
+          }`
     case 'trending':
       return explanation.addedForTag
         ? 'Added because it carries a tag the server was favouring for this search. Importance decided which of the tagged memories were added.'

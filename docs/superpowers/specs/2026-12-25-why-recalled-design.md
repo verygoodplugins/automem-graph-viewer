@@ -96,7 +96,8 @@ A replacement can use signals that none of those results use. One such signal
 is settled by its sum. With two or more the shares cannot be told apart, so
 that row gets no breakdown.
 
-Only proven weights are remembered, per server, for the session. That lets a
+Only proven weights are remembered, per server, for the session, and a response
+proves only the weights it uses: the rest keep what an earlier search proved. That lets a
 later three-result search be explained with weights that fit, and they are
 re-checked against every response. A server's own weights are named in the
 header only for signals this response exercised.
@@ -161,7 +162,8 @@ in rank order, 90 ms apart, all equally bright (brightness is not rank), through
 the activity bus (group `recall`). No dots travel: nothing moved along a link.
 Once per term, not on a refetch, a type pill or a loaded result. Skipped when a
 memory is selected or motion is reduced, cancelled when the term changes, a
-memory is selected, or a filter takes one of them out of the light.
+memory is selected, or a filter takes one of them out of the light (that one
+goes dark at once, the others fade).
 
 **Caption.** While results are on screen: "N of M results in the graph", plus
 what applies: how many are hidden by filters (the max-importance filter

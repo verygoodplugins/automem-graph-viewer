@@ -264,15 +264,17 @@ class ActivityBus {
   /**
    * Cancel what `group` still has queued: its travelling dots and the fires
    * that have not started yet. A node that is already lit is left to fade out
-   * on its own — cutting it would snap the scene dark in a single frame.
+   * on its own — cutting it would snap the scene dark in a single frame. The
+   * exception is a node `cut` picks: one that must not stay lit, because a
+   * filter just took it out of the light.
    */
-  cancelGroup(group: string): void {
+  cancelGroup(group: string, cut?: (id: string) => boolean): void {
     const now = this.timeFor(group, performance.now())
     this.pulses = this.pulses.filter((p) => p.group !== group)
     this.fires.forEach((list, id) => {
       let w = 0
       for (let i = 0; i < list.length; i++) {
-        if (list[i].group !== group || list[i].at <= now) list[w++] = list[i]
+        if (list[i].group !== group || (list[i].at <= now && !cut?.(id))) list[w++] = list[i]
       }
       this.fireCount -= list.length - w
       list.length = w
