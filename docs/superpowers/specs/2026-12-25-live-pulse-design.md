@@ -310,8 +310,6 @@ Fibonacci index put every late arrival at the same pole).
   behind it. Older than this change.
 - The stream holds one HTTP connection per tab. Over HTTP/1.1 that is one of
   the browser's six per origin.
-- Keyboard: Tab is taken by "next node" app-wide, so the ticker and legend
-  controls are reachable by mouse only until that is changed (#36).
 - An overview refetch (an Inspector edit or delete invalidates the query)
   resets the graph to the new snapshot. Live arrivals that are not in it are
   gone until the next load. That is the reducer's reset rule, not new.

@@ -1,11 +1,14 @@
 import { useRef, useEffect, useMemo } from "react";
-import { useFrame } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import type { SimulationNode } from "@/lib/types";
 
 interface PositionInterpolationConfig {
   lerpSpeed?: number;
   layoutTick?: number;
 }
+
+// World units per axis. A node this close to its target counts as arrived.
+const ARRIVED = 0.01;
 
 /**
  * Manages animated node positions with smooth interpolation.
@@ -17,6 +20,7 @@ export function usePositionInterpolation(
 ) {
   const { lerpSpeed = 5, layoutTick = 0 } = config;
   const nodeCount = layoutNodes.length;
+  const invalidate = useThree((s) => s.invalidate);
 
   const currentPositions = useRef(new Float32Array(0));
   const targetPositions = useRef(new Float32Array(0));
@@ -59,18 +63,28 @@ export function usePositionInterpolation(
       currentPositions.current.set(basePositions.current);
       initializedRef.current = true;
     }
-  }, [layoutNodes, layoutTick]);
+    // Performance mode draws on demand, and a layout tick alone asks for nothing:
+    // without this the graph moves only when something else causes a frame.
+    invalidate();
+  }, [layoutNodes, layoutTick, invalidate]);
 
   // Lerp current positions toward targets each frame
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     const cur = currentPositions.current;
     const tgt = targetPositions.current;
     if (cur.length === 0) return;
 
     const t = Math.min(1, delta * lerpSpeed);
+    let moving = false;
     for (let i = 0; i < cur.length; i++) {
-      cur[i] += (tgt[i] - cur[i]) * t;
+      const gap = tgt[i] - cur[i];
+      if (Math.abs(gap) > ARRIVED) moving = true;
+      cur[i] += gap * t;
     }
+    // Nodes trail the layout, so keep drawing until the last one catches up. The
+    // meshes may have read this frame's positions already, hence the gap BEFORE
+    // the step: anything that moved gets one more frame to be drawn in.
+    if (moving) state.invalidate();
   });
 
   return {

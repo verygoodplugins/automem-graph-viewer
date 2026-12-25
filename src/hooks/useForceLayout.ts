@@ -563,9 +563,10 @@ export function useForceLayout({
     }
   }, [layoutNodes, runSimulationAsync])
 
-  // Reheat re-energizes the current simulation at a moderate alpha.
+  // Reheat re-energizes the current simulation at a moderate alpha, but never
+  // cools one that is still settling from a hotter start.
   const reheat = useCallback(() => {
-    runSimulationAsync(0.5)
+    runSimulationAsync(Math.max(0.5, layoutCache.simulation?.alpha() ?? 0))
   }, [runSimulationAsync])
 
   // Strength-slider changes at the SAME cluster mode (cache hit, no rebuild):

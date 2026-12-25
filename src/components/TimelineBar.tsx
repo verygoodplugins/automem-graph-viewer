@@ -9,6 +9,7 @@
  */
 
 import { useRef, useCallback, useState, useEffect } from 'react'
+import { hasCommandModifier, shortcutsBlocked, spacePressesTarget } from '../lib/shortcuts'
 
 interface TimelineBarProps {
   isActive: boolean
@@ -107,16 +108,11 @@ export function TimelineBar({
     if (!isActive) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if focus is in an input
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement
-      ) {
-        return
-      }
+      if (shortcutsBlocked(e) || hasCommandModifier(e)) return
 
       switch (e.key) {
         case ' ':
+          if (spacePressesTarget(e)) return
           e.preventDefault()
           onTogglePlay()
           break

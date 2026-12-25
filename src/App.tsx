@@ -61,6 +61,7 @@ import {
 } from './lib/types'
 import type { GestureState } from './hooks/useHandGestures'
 import { matchesSearch } from './lib/searchMatch'
+import { hasCommandModifier, modalOpen, shortcutsBlocked } from './lib/shortcuts'
 
 // Default gesture state for when not tracking
 const DEFAULT_GESTURE_STATE: GestureState = {
@@ -282,11 +283,14 @@ export default function App() {
       DEFAULT_RELATIONSHIP_VISIBILITY
     )
 
-  // Reheat callback - will be set by GraphCanvas
-  const [reheatFn, setReheatFn] = useState<(() => void) | null>(null)
-
-  // Reset view callback - will be set by GraphCanvas
-  const [resetViewFn, setResetViewFn] = useState<(() => void) | null>(null)
+  // Imperative handles filled in by GraphCanvas. Refs, not state: a state setter
+  // treats a function as an updater, calls it, and stores what it returns.
+  const reheatRef = useRef<(() => void) | null>(null)
+  const resetViewRef = useRef<(() => void) | null>(null)
+  const handleReheatReady = useCallback((fn: () => void) => { reheatRef.current = fn }, [])
+  const handleResetViewReady = useCallback((fn: () => void) => { resetViewRef.current = fn }, [])
+  const handleReheat = useCallback(() => reheatRef.current?.(), [])
+  const handleResetView = useCallback(() => resetViewRef.current?.(), [])
 
   // Imperative camera-navigation handle, populated by GraphCanvas. Used by the
   // inspector "navigate" action, breadcrumb jumps, and the select-to-focus effect.
@@ -839,14 +843,13 @@ export default function App() {
     setSearchTerm(term)
   }, [sound.playSearch])
 
-  // Inspector tag click: add tag filter + close inspector + reheat
+  // Inspector tag click: add tag filter + close inspector
   const { selectTag } = tagCloud
   const handleInspectorTagClick = useCallback((tag: string) => {
     selectTag(tag)
     setSelectedNode(null) // auto-close inspector to show filtered graph
-    reheatFn?.()
     showStatus(`Filter: ${tag}`)
-  }, [selectTag, reheatFn, showStatus])
+  }, [selectTag, showStatus])
 
   // Inspector relationship type toggle
   const handleRelationshipTypeClick = useCallback((type: RelationType) => {
@@ -879,10 +882,6 @@ export default function App() {
     setRelationshipVisibility(prev => ({ ...prev, ...visibility }))
   }, [setRelationshipVisibility])
 
-  const handleReheat = useCallback(() => {
-    reheatFn?.()
-  }, [reheatFn])
-
   const handleResetForces = useCallback(() => {
     setForceConfig(DEFAULT_FORCE_CONFIG)
   }, [setForceConfig])
@@ -891,7 +890,8 @@ export default function App() {
     setDisplayConfig(prev => ({ ...prev, showLabels: !prev.showLabels }))
   }, [setDisplayConfig])
 
-  // Keyboard navigation
+  // Keyboard navigation. These hooks run above the connect screen's early return,
+  // so each window listener checks isAuthenticated itself.
   const handleStartPathfindingFromKeyboard = useCallback(() => {
     if (selectedNode) {
       pathfinding.startPathSelection(selectedNode.id)
@@ -903,27 +903,30 @@ export default function App() {
     selectedNode,
     onNodeSelect: handleNodeSelect,
     onReheat: handleReheat,
+    onResetView: handleResetView,
     onToggleSettings: () => setSettingsPanelOpen(prev => !prev),
     onToggleLabels: handleToggleLabels,
     onStartPathfinding: handleStartPathfindingFromKeyboard,
     onCancelPathfinding: pathfinding.cancelPathSelection,
     onShowHelp: () => setShortcutsHelpOpen(true),
     isPathSelecting: pathfinding.isSelectingTarget,
-    enabled: !shortcutsHelpOpen,
+    timelineActive: timeTravel.isActive,
+    enabled: isAuthenticated && !shortcutsHelpOpen,
   })
 
   // Toggle tag cloud with 'T' key
   useEffect(() => {
+    if (!isAuthenticated) return
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if typing in an input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+      if (shortcutsBlocked(e) || hasCommandModifier(e)) return
       if (e.key === 't' || e.key === 'T') {
         setTagCloudVisible(prev => !prev)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [])
+  }, [isAuthenticated])
 
   // Shared breadcrumb navigation callback (used by keyboard + Breadcrumbs component)
   const nodesRef = useRef(nodes)
@@ -948,30 +951,25 @@ export default function App() {
 
   // Breadcrumb keyboard shortcuts: Cmd+[ back, Cmd+] forward
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-      if (!(e.metaKey || e.ctrlKey)) return
+    if (!isAuthenticated) return
 
-      if (e.key === '[') {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!hasCommandModifier(e) || (e.key !== '[' && e.key !== ']')) return
+      // Nothing moves behind the help overlay, which lists these keys, but the
+      // browser must not take them as its own Back / Forward and leave the app.
+      if (modalOpen()) {
         e.preventDefault()
-        handleBreadcrumbBack()
-      } else if (e.key === ']') {
-        e.preventDefault()
-        handleBreadcrumbForward()
+        return
       }
+      if (shortcutsBlocked(e)) return
+
+      e.preventDefault()
+      if (e.key === '[') handleBreadcrumbBack()
+      else handleBreadcrumbForward()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [handleBreadcrumbBack, handleBreadcrumbForward])
-
-  // Filter-triggered reheat: when tag filter activates/deactivates, reheat physics
-  const prevHasTagFilter = useRef(tagCloud.hasActiveFilter)
-  useEffect(() => {
-    if (tagCloud.hasActiveFilter !== prevHasTagFilter.current) {
-      prevHasTagFilter.current = tagCloud.hasActiveFilter
-      reheatFn?.()
-    }
-  }, [tagCloud.hasActiveFilter, reheatFn])
+  }, [isAuthenticated, handleBreadcrumbBack, handleBreadcrumbForward])
 
   // --- Live pulse ---------------------------------------------------------
   // Three things drive the activity bus (lib/activity): the server's event
@@ -1397,8 +1395,8 @@ export default function App() {
                 importanceScale={importanceScale}
                 frontierCount={frontierCount}
                 searchTypeFilter={searchTypeFilter}
-                onReheatReady={setReheatFn}
-                onResetViewReady={setResetViewFn}
+                onReheatReady={handleReheatReady}
+                onResetViewReady={handleResetViewReady}
                 onNavigateForBookmarks={(fn) => { navigateForBookmarksRef.current = fn }}
                 pathNodeIds={pathfinding.pathNodeIds}
                 pathEdgeKeys={pathfinding.pathEdgeKeys}
@@ -1470,7 +1468,7 @@ export default function App() {
                 lock={handLock}
                 source={trackingSource}
                 onSourceChange={handleSourceChange}
-                onResetView={resetViewFn ?? undefined}
+                onResetView={handleResetView}
                 iphoneConnected={trackingInfo.iphoneConnected}
                 hasLiDAR={trackingInfo.hasLiDAR}
                 iphoneUrl={trackingInfo.iphoneUrl}
@@ -1525,7 +1523,7 @@ export default function App() {
           </Panel>
 
           {/* Resize Handle */}
-          <PanelResizeHandle className={`w-1 bg-white/5 hover:bg-white/20 transition-colors cursor-col-resize ${!isInspectorOpen ? 'opacity-0 pointer-events-none' : ''}`} />
+          <PanelResizeHandle tabIndex={isInspectorOpen ? 0 : -1} className={`w-1 bg-white/5 hover:bg-white/20 transition-colors cursor-col-resize ${!isInspectorOpen ? 'opacity-0 pointer-events-none' : ''}`} />
 
           {/* Inspector Panel */}
           <Panel
