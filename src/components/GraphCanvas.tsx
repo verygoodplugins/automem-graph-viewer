@@ -748,8 +748,8 @@ function Scene({
   }, [onReheatReady, reheat]);
 
   // Camera flights below write the camera every frame for up to 3s. Each one
-  // notes this number when it starts and stops once it has changed, so a flight
-  // still in the air cannot undo a reset.
+  // takes a new number when it starts and stops once the number has changed, so
+  // a flight still in the air cannot undo a reset or pull against a newer one.
   const flightEpochRef = useRef(0);
 
   // Reset view function - centers the graph and resets rotation
@@ -796,7 +796,7 @@ function Scene({
       const endTarget = new THREE.Vector3(x, y, z ?? 0);
       const startTime = performance.now();
       const duration = 400;
-      const epoch = flightEpochRef.current;
+      const epoch = ++flightEpochRef.current;
 
       const animate = () => {
         if (flightEpochRef.current !== epoch) return;
@@ -870,7 +870,7 @@ function Scene({
 
       const startTime = performance.now();
       const duration = 600;
-      const epoch = flightEpochRef.current;
+      const epoch = ++flightEpochRef.current;
 
       const animate = () => {
         if (flightEpochRef.current !== epoch) return;
@@ -911,7 +911,7 @@ function Scene({
       const controls = controlsRef.current;
       const startTarget = controls.target.clone();
       const startCamPos = camera.position.clone();
-      const epoch = flightEpochRef.current;
+      const epoch = ++flightEpochRef.current;
 
       // Plain fly: ease the orbit target to a FIXED endpoint over 400ms. Used for
       // breadcrumb / inspector / linear-nav jumps to nodes already settled in the
@@ -1028,6 +1028,7 @@ function Scene({
   const hoveredClusterId = explicitHoveredClusterId ?? derivedHoveredClusterId;
 
   const groupRef = useRef<THREE.Group>(null);
+  const clusterLabelsRef = useRef<THREE.Group>(null);
   const controlsRef = useRef<OrbitControlsImpl>(null);
 
   // MiniMap: Track camera state and update periodically
@@ -1546,11 +1547,11 @@ function Scene({
           hoveredClusterId={hoveredClusterId}
         />
         <ClusterLabels
+          groupRef={clusterLabelsRef}
           clusters={displayClusters}
           visible={clusterConfig.mode !== "none" && clusterConfig.showLabels}
           hoveredClusterId={hoveredClusterId}
-          onClusterHover={handleClusterHover}
-          onClusterClick={handleClusterClick}
+          pointedClusterId={explicitHoveredClusterId}
         />
 
         {/* Batched edges - single draw call for all edges */}
@@ -1592,6 +1593,9 @@ function Scene({
           connectedIds={connectedIds}
           onNodeSelect={onNodeSelect}
           onNodeHover={onNodeHover}
+          clusterLabelsRef={clusterLabelsRef}
+          onClusterHover={handleClusterHover}
+          onClusterClick={handleClusterClick}
           handHoverIdRef={handHoverIdRef}
           nodeSizeScale={displayConfig.nodeSizeScale}
           focusStates={focusStates}
@@ -1987,6 +1991,10 @@ function BatchedEdges({
   );
 }
 
+type PointerTarget =
+  | { node: SimulationNode; cluster: null }
+  | { node: null; cluster: Cluster };
+
 /**
  * Instanced node rendering
  * All nodes rendered in a single draw call using InstancedMesh
@@ -2002,6 +2010,9 @@ interface InstancedNodesProps {
   connectedIds: Set<string>;
   onNodeSelect: (node: GraphNode | null) => void;
   onNodeHover: (node: GraphNode | null) => void;
+  clusterLabelsRef: React.RefObject<THREE.Group>;
+  onClusterHover: (cluster: Cluster | null) => void;
+  onClusterClick: (cluster: Cluster) => void;
   handHoverIdRef: React.MutableRefObject<string | null>;
   nodeSizeScale?: number;
   focusStates: Map<string, NodeFocusState>;
@@ -2027,6 +2038,9 @@ function InstancedNodes({
   connectedIds,
   onNodeSelect,
   onNodeHover,
+  clusterLabelsRef,
+  onClusterHover,
+  onClusterClick,
   handHoverIdRef,
   nodeSizeScale = 1.0,
   focusStates,
@@ -2059,11 +2073,13 @@ function InstancedNodes({
     return map;
   }, [nodes]);
 
-  // Front-most node under a DOM pointer event. null = nothing there,
-  // undefined = the mesh cannot be tested yet. Hover and click share it, so
-  // the highlighted node is always the one a click selects.
-  const pickNode = useCallback(
-    (e: PointerEvent): SimulationNode | null | undefined => {
+  // Front-most thing under a DOM pointer event: a node or a cluster label,
+  // whichever is nearer. null = nothing there, undefined = the mesh cannot be
+  // tested yet. Hover and click share it, so what lights up is always what a
+  // click acts on. The labels have no R3F handlers of their own: R3F fires those
+  // later and without knowing about the nodes, so one click would do both.
+  const pickTarget = useCallback(
+    (e: PointerEvent): PointerTarget | null | undefined => {
       const mesh = meshRef.current;
       if (!mesh) return null;
       if (drawnMeshRef.current !== mesh) return undefined;
@@ -2072,14 +2088,20 @@ function InstancedNodes({
         ((e.clientX - rect.left) / rect.width) * 2 - 1,
         -((e.clientY - rect.top) / rect.height) * 2 + 1,
       );
-      mesh.updateMatrixWorld(true);
+      // The labels are only mounted while they are shown.
+      const labels = clusterLabelsRef.current;
+      const targets = labels ? [mesh, labels] : [mesh];
+      targets.forEach((target) => target.updateMatrixWorld(true));
       raycaster.setFromCamera(ndc, camera);
-      const instanceId = raycaster.intersectObject(mesh)[0]?.instanceId;
-      return instanceId === undefined
-        ? null
-        : (nodeIndexMap.get(instanceId) ?? null);
+      const hit = raycaster.intersectObjects(targets)[0];
+      if (!hit) return null;
+      if (hit.object !== mesh) {
+        return { node: null, cluster: hit.object.userData.cluster };
+      }
+      const node = nodeIndexMap.get(hit.instanceId ?? -1);
+      return node ? { node, cluster: null } : null;
     },
-    [gl, camera, raycaster, nodeIndexMap],
+    [gl, camera, raycaster, nodeIndexMap, clusterLabelsRef],
   );
 
   // Track pointer for click detection (distinguish click vs drag)
@@ -2088,6 +2110,9 @@ function InstancedNodes({
     y: number;
     time: number;
     button: number;
+    // The label under the press, if any. The camera or the layout can carry
+    // another one under the pointer before the release.
+    clusterId: string | null;
   } | null>(null);
 
   // DOM-level click handling (bypasses R3F's event system which doesn't work with OrbitControls)
@@ -2095,12 +2120,18 @@ function InstancedNodes({
     const canvas = gl.domElement;
 
     const handlePointerDown = (e: PointerEvent) => {
+      // A second finger makes it a pinch: neither release is a click.
+      if (!e.isPrimary) {
+        pointerDownRef.current = null;
+        return;
+      }
       if (e.button !== 0) return;
       pointerDownRef.current = {
         x: e.clientX,
         y: e.clientY,
         time: Date.now(),
         button: e.button,
+        clusterId: pickTarget(e)?.cluster?.id ?? null,
       };
     };
 
@@ -2109,20 +2140,24 @@ function InstancedNodes({
         pointerDownRef.current = null;
         return;
       }
-      if (!pointerDownRef.current) return;
+      const pressed = pointerDownRef.current;
+      if (!pressed) return;
 
-      const dx = e.clientX - pointerDownRef.current.x;
-      const dy = e.clientY - pointerDownRef.current.y;
-      const dt = Date.now() - pointerDownRef.current.time;
+      const dx = e.clientX - pressed.x;
+      const dy = e.clientY - pressed.y;
+      const dt = Date.now() - pressed.time;
       const distance = Math.sqrt(dx * dx + dy * dy);
 
-      // Consider it a click if moved less than 5px and less than 300ms
-      const isClick = distance < 5 && dt < 300;
-
-      if (isClick) {
-        // Toggle selection
-        const node = pickNode(e);
-        if (node) onNodeSelect(selectedNode?.id === node.id ? null : node);
+      // Moved 5px or more: a drag, not a click.
+      if (distance < 5) {
+        const hit = pickTarget(e);
+        if (hit?.cluster) {
+          // A label works like a button: press and release on it, however long.
+          if (hit.cluster.id === pressed.clusterId) onClusterClick(hit.cluster);
+        } else if (hit && dt < 300) {
+          // Toggle selection
+          onNodeSelect(selectedNode?.id === hit.node.id ? null : hit.node);
+        }
       }
 
       pointerDownRef.current = null;
@@ -2135,7 +2170,7 @@ function InstancedNodes({
       canvas.removeEventListener("pointerdown", handlePointerDown);
       canvas.removeEventListener("pointerup", handlePointerUp);
     };
-  }, [gl, pickNode, onNodeSelect, selectedNode]);
+  }, [gl, pickTarget, onNodeSelect, onClusterClick, selectedNode]);
 
   // Hover, from the same DOM events. Not R3F's onPointerMove/onPointerOut: R3F
   // forgets a hovered object without firing "out" when it unmounts, and this
@@ -2145,18 +2180,24 @@ function InstancedNodes({
     const clearHover = () => {
       if (!pointerHoverRef.current) return;
       pointerHoverRef.current = false;
+      onClusterHover(null);
       if (handHoverIdRef.current === null) onNodeHover(null);
     };
     const handlePointerMove = (e: PointerEvent) => {
-      if (handHoverIdRef.current !== null) return;
-      const node = pickNode(e);
-      if (node === undefined) return;
-      if (node === null) {
+      // A label hovered before the hand took over must not stay lit.
+      if (handHoverIdRef.current !== null) {
+        clearHover();
+        return;
+      }
+      const hit = pickTarget(e);
+      if (hit === undefined) return;
+      if (hit === null) {
         clearHover();
         return;
       }
       pointerHoverRef.current = true;
-      onNodeHover(node);
+      onClusterHover(hit.cluster);
+      onNodeHover(hit.node);
     };
     canvas.addEventListener("pointermove", handlePointerMove);
     canvas.addEventListener("pointerleave", clearHover);
@@ -2164,7 +2205,7 @@ function InstancedNodes({
       canvas.removeEventListener("pointermove", handlePointerMove);
       canvas.removeEventListener("pointerleave", clearHover);
     };
-  }, [gl, pickNode, onNodeHover, handHoverIdRef]);
+  }, [gl, pickTarget, onNodeHover, onClusterHover, handHoverIdRef]);
 
   // Performance mode renders on demand, and a hover change alone touches no
   // R3F prop, so ask for the frame that draws it.

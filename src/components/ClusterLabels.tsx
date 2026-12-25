@@ -1,61 +1,41 @@
-import { useCallback } from "react";
+import type { RefObject } from "react";
 import { Text, Billboard } from "@react-three/drei";
-import type { ThreeEvent } from "@react-three/fiber";
+import type { Group } from "three";
 import type { Cluster } from "../hooks/useClusterDetection";
 
 interface ClusterLabelsProps {
+  // Hover and click come from the canvas pick in GraphCanvas (pickTarget), which
+  // tests this group and reads `userData.cluster` from the text it hits.
+  groupRef: RefObject<Group>;
   clusters: Cluster[];
   visible: boolean;
+  // Pointed at, or the cluster of the hovered memory.
   hoveredClusterId?: string | null;
-  onClusterHover?: (cluster: Cluster | null) => void;
-  onClusterClick?: (cluster: Cluster) => void;
+  // Pointed at itself.
+  pointedClusterId?: string | null;
 }
 
 interface ClusterLabelProps {
   cluster: Cluster;
   isHovered: boolean;
+  isPointed: boolean;
   anyHovered: boolean;
-  onHover?: (cluster: Cluster | null) => void;
-  onClick?: (cluster: Cluster) => void;
 }
 
 function ClusterLabel({
   cluster,
   isHovered,
+  isPointed,
   anyHovered,
-  onHover,
-  onClick,
 }: ClusterLabelProps) {
   // Position label above the cluster centroid
   const yOffset = cluster.radius + 8;
 
-  const titleSize = isHovered ? 4 : 3;
+  // Growing also grows the area a click hits. A hovered memory only brightens its
+  // cluster's title: grown, the title could cover the pointer and take the click.
+  const titleSize = isPointed ? 4 : 3;
   const subtitleOpacity = isHovered ? 1.0 : anyHovered ? 0.4 : 0.7;
   const titleOpacity = isHovered ? 1.0 : anyHovered ? 0.5 : 1.0;
-
-  const handlePointerOver = useCallback(
-    (e: ThreeEvent<PointerEvent>) => {
-      e.stopPropagation();
-      onHover?.(cluster);
-    },
-    [cluster, onHover],
-  );
-
-  const handlePointerOut = useCallback(
-    (e: ThreeEvent<PointerEvent>) => {
-      e.stopPropagation();
-      onHover?.(null);
-    },
-    [onHover],
-  );
-
-  const handleClick = useCallback(
-    (e: ThreeEvent<MouseEvent>) => {
-      e.stopPropagation();
-      onClick?.(cluster);
-    },
-    [cluster, onClick],
-  );
 
   return (
     <group
@@ -75,9 +55,7 @@ function ClusterLabel({
           outlineColor="#000000"
           fillOpacity={titleOpacity}
           maxWidth={60}
-          onPointerOver={handlePointerOver}
-          onPointerOut={handlePointerOut}
-          onClick={handleClick}
+          userData={{ cluster }}
         >
           {cluster.label}
         </Text>
@@ -90,9 +68,7 @@ function ClusterLabel({
           outlineWidth={0.1}
           outlineColor="#000000"
           fillOpacity={subtitleOpacity}
-          onPointerOver={handlePointerOver}
-          onPointerOut={handlePointerOut}
-          onClick={handleClick}
+          userData={{ cluster }}
         >
           {cluster.memberCount} grouped
           {cluster.taggedCount > cluster.memberCount
@@ -108,26 +84,25 @@ function ClusterLabel({
 }
 
 export function ClusterLabels({
+  groupRef,
   clusters,
   visible,
   hoveredClusterId,
-  onClusterHover,
-  onClusterClick,
+  pointedClusterId,
 }: ClusterLabelsProps) {
   if (!visible || clusters.length === 0) return null;
 
   const anyHovered = hoveredClusterId != null;
 
   return (
-    <group>
+    <group ref={groupRef}>
       {clusters.map((cluster) => (
         <ClusterLabel
           key={cluster.id}
           cluster={cluster}
           isHovered={hoveredClusterId === cluster.id}
+          isPointed={pointedClusterId === cluster.id}
           anyHovered={anyHovered}
-          onHover={onClusterHover}
-          onClick={onClusterClick}
         />
       ))}
     </group>
