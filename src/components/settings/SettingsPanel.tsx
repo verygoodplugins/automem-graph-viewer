@@ -3,7 +3,7 @@ import { SettingsSection } from './SettingsSection'
 import { SliderControl } from './SliderControl'
 import { RangeSliderControl } from './RangeSliderControl'
 import { ToggleControl } from './ToggleControl'
-import { EDGE_STYLES, type EdgeStyle } from '../../lib/edgeStyles'
+import { getEdgeStyle } from '../../lib/edgeStyles'
 import type {
   ForceConfig,
   DisplayConfig,
@@ -14,26 +14,6 @@ import type {
   MemoryType,
   FilterState,
 } from '../../lib/types'
-
-// Relationship display metadata, derived from the canonical edge styles so the
-// settings swatches always match what the renderer actually draws.
-const RELATIONSHIP_INFO = Object.fromEntries(
-  (Object.entries(EDGE_STYLES) as [RelationType, EdgeStyle][]).map(
-    ([type, style]) => [
-      type,
-      {
-        label: style.label,
-        color: style.color,
-        style:
-          style.dashPattern == null
-            ? 'solid'
-            : style.dashPattern[0] <= 2
-              ? 'dotted'
-              : 'dashed',
-      },
-    ],
-  ),
-) as Record<RelationType, { label: string; color: string; style: string }>
 
 const MEMORY_TYPES: MemoryType[] = [
   'Decision', 'Pattern', 'Preference', 'Style',
@@ -72,6 +52,8 @@ interface SettingsPanelProps {
   // Store-wide edge counts per relationship type (from /graph/stats by_relationship).
   // Optional: absent while stats load or if the server omits the breakdown.
   relationshipCounts?: Record<string, number>
+  // Relationship types of the links in the current graph.
+  graphRelationshipTypes: string[]
   // Audio settings
   soundEnabled: boolean
   onSoundEnabledChange: (enabled: boolean) => void
@@ -111,6 +93,7 @@ export function SettingsPanel({
   relationshipVisibility,
   onRelationshipVisibilityChange,
   relationshipCounts,
+  graphRelationshipTypes,
   soundEnabled,
   onSoundEnabledChange,
   soundVolume,
@@ -257,13 +240,6 @@ export function SettingsPanel({
             />
           )}
 
-          <ToggleControl
-            label="Show Arrows"
-            checked={displayConfig.showArrows}
-            onChange={(v) => onDisplayConfigChange({ showArrows: v })}
-            description="Directional arrows on edges"
-          />
-
           <SliderControl
             label="Node Size"
             value={displayConfig.nodeSizeScale}
@@ -272,16 +248,6 @@ export function SettingsPanel({
             step={0.1}
             onChange={(v) => onDisplayConfigChange({ nodeSizeScale: v })}
             formatValue={(v) => `${v.toFixed(1)}x`}
-          />
-
-          <SliderControl
-            label="Link Thickness"
-            value={displayConfig.linkThickness}
-            min={0.5}
-            max={3}
-            step={0.25}
-            onChange={(v) => onDisplayConfigChange({ linkThickness: v })}
-            formatValue={(v) => v.toFixed(2)}
           />
 
           <SliderControl
@@ -308,16 +274,22 @@ export function SettingsPanel({
             {/* Sort by store-wide count, most-used first, so the typing imbalance
                 is obvious. Array.sort is stable, so a missing/empty counts map
                 leaves the canonical RelationType order untouched (no flash-reorder
-                while stats load). */}
-            {(Object.keys(RELATIONSHIP_INFO) as RelationType[])
-              .slice()
+                while stats load). The graph can hold types this build does not know,
+                so those get a row too. Such a type has no visibility key until it is
+                toggled, and the canvas draws it until then, so missing means visible. */}
+            {([
+              ...new Set([
+                ...Object.keys(relationshipVisibility),
+                ...graphRelationshipTypes,
+              ]),
+            ] as RelationType[])
               .sort(
                 (a, b) =>
                   (relationshipCounts?.[b] ?? 0) - (relationshipCounts?.[a] ?? 0),
               )
               .map((rel) => {
-              const info = RELATIONSHIP_INFO[rel]
-              const isVisible = relationshipVisibility[rel]
+              const info = getEdgeStyle(rel)
+              const isVisible = relationshipVisibility[rel] !== false
               const count = relationshipCounts?.[rel]
               return (
                 <button
@@ -331,17 +303,7 @@ export function SettingsPanel({
                     }
                   `}
                 >
-                  <div
-                    className={`w-4 h-0.5 ${
-                      info.style === 'dashed' ? 'border-t border-dashed' :
-                      info.style === 'dotted' ? 'border-t border-dotted' :
-                      ''
-                    }`}
-                    style={{
-                      backgroundColor: info.style === 'solid' ? info.color : 'transparent',
-                      borderColor: info.color,
-                    }}
-                  />
+                  <div className="w-4 h-0.5" style={{ backgroundColor: info.color }} />
                   <span className="flex-1 text-left">{info.label}</span>
                   {count != null && (
                     <span

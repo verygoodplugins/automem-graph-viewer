@@ -425,6 +425,10 @@ export default function App() {
   const hasGraph = graph.nodes.length > 0
   const rawNodes = hasGraph ? graph.nodes : (data?.nodes ?? EMPTY_NODES)
   const edges = hasGraph ? graph.edges : (data?.edges ?? EMPTY_EDGES)
+  const graphRelationshipTypes = useMemo(
+    () => Array.from(new Set<string>(edges.map((e) => e.type))),
+    [edges],
+  )
 
   // The importance range size and glow are drawn on (lib/importanceScale): the
   // loaded overview's own range, with its top cut at the max-importance filter.
@@ -877,7 +881,7 @@ export default function App() {
 
   // Inspector relationship type toggle
   const handleRelationshipTypeClick = useCallback((type: RelationType) => {
-    setRelationshipVisibility((prev) => ({ ...prev, [type]: !prev[type] }))
+    setRelationshipVisibility((prev) => ({ ...prev, [type]: prev[type] === false }))
   }, [setRelationshipVisibility])
 
   const handleFilterChange = useCallback((newFilters: Partial<FilterState>) => {
@@ -1636,6 +1640,7 @@ export default function App() {
           relationshipVisibility={relationshipVisibility}
           onRelationshipVisibilityChange={handleRelationshipVisibilityChange}
           relationshipCounts={relationshipCounts}
+          graphRelationshipTypes={graphRelationshipTypes}
           soundEnabled={sound.settings.enabled}
           onSoundEnabledChange={sound.setEnabled}
           soundVolume={sound.settings.masterVolume}

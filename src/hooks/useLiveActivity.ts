@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { connectActivityStream, type StreamEvent, type StreamStatus } from '@/api/stream'
 import { fetchGraphNeighbors, getSnapshotCap } from '@/api/client'
 import { activity, LIVE_GROUP } from '@/lib/activity'
-import { getEdgeStyle } from '@/lib/edgeStyles'
+import { currentRelationType, getEdgeStyle } from '@/lib/edgeStyles'
 import { describeEvent, type ActivityItem } from '@/lib/streamEvents'
 import type { RawNode } from '@/lib/normalizeNode'
-import type { GraphEdge, RelationType } from '@/lib/types'
+import type { GraphEdge } from '@/lib/types'
 import type { ExpandableGraph } from './useExpandableGraph'
 
 /**
@@ -151,7 +151,7 @@ function num(value: unknown): number | null {
 
 /** The edge an associate event announced. */
 function announcedEdge(link: LinkHint): GraphEdge {
-  const type = link.relation as RelationType
+  const type = currentRelationType(link.relation)
   return {
     // Same id the server builds for snapshot/neighbour edges, so a later
     // merge of the real edge dedupes against this one.

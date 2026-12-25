@@ -1,12 +1,12 @@
 /**
  * RelationshipBadge - Color-coded edge type badge with strength/direction indicators
  *
- * Uses EDGE_STYLES for colors and categories. Shows direction arrow,
+ * Uses getEdgeStyle for colors and categories. Shows direction arrow,
  * strength bar, and is clickable to toggle relationship visibility.
  */
 
 import type { RelationType } from '@/lib/types'
-import { EDGE_STYLES, type EdgeStyle } from '@/lib/edgeStyles'
+import { getEdgeStyle } from '@/lib/edgeStyles'
 
 export type Direction = 'outgoing' | 'incoming' | 'bidirectional'
 
@@ -31,7 +31,7 @@ export function RelationshipBadge({
   onClick,
   isVisible = true,
 }: RelationshipBadgeProps) {
-  const style: EdgeStyle = EDGE_STYLES[type] ?? EDGE_STYLES.RELATES_TO
+  const style = getEdgeStyle(type)
 
   const content = (
     <>

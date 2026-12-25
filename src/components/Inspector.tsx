@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useGraphNeighbors } from '@/hooks/useGraphData'
 import { updateMemory, deleteMemory } from '@/api/client'
 import { RelationshipBadge, type Direction } from '@/components/RelationshipBadge'
-import { EDGE_STYLES, CATEGORY_COLORS } from '@/lib/edgeStyles'
+import { getEdgeStyle, CATEGORY_COLORS, type EdgeStyle } from '@/lib/edgeStyles'
 import type { ExpandPayload } from '@/hooks/useExpandableGraph'
 import type { GraphNode, RelationType, RelationshipVisibility } from '@/lib/types'
 
@@ -25,12 +25,13 @@ interface InspectorProps {
   onBackToResults?: () => void
 }
 
-const CATEGORY_LABELS: Record<string, string> = {
+const CATEGORY_LABELS: Record<EdgeStyle['category'], string> = {
   causal: 'Causal / Flow',
   temporal: 'Temporal',
   associative: 'Associative',
   conflict: 'Conflict',
   hierarchical: 'Hierarchy',
+  inferred: 'Inferred / Other',
 }
 
 const DEFAULT_NEIGHBOR_LIMIT = 5
@@ -80,7 +81,7 @@ export function Inspector({
   const groupedNeighbors = useMemo(() => {
     if (!neighbors?.edges || !node) return null
 
-    const groups = new Map<string, {
+    const groups = new Map<EdgeStyle['category'], {
       neighbors: Array<{
         neighbor: (typeof neighbors.graph_neighbors)[0]
         edge: (typeof neighbors.edges)[0]
@@ -89,22 +90,23 @@ export function Inspector({
     }>()
 
     for (const neighbor of neighbors.graph_neighbors) {
-      const edge = neighbors.edges.find(
+      const between = neighbors.edges.filter(
         (e) =>
           (e.source === node.id && e.target === neighbor.id) ||
           (e.target === node.id && e.source === neighbor.id)
       )
+      // A pair often carries an inferred link as well as an authored one, in no
+      // particular order. The authored one is what the row should name.
+      const edge =
+        between.find((e) => getEdgeStyle(e.type).category !== 'inferred') ?? between[0]
       if (!edge) continue
 
-      const style = EDGE_STYLES[edge.type] ?? EDGE_STYLES.RELATES_TO
-      const category = style.category
+      const category = getEdgeStyle(edge.type).category
 
       // Determine direction
       const isOutgoing = edge.source === node.id
-      // Check for bidirectional: is there an edge in the opposite direction?
-      const hasReverse = isOutgoing
-        ? neighbors.edges.some((e) => e !== edge && e.source === neighbor.id && e.target === node.id)
-        : neighbors.edges.some((e) => e !== edge && e.source === node.id && e.target === neighbor.id)
+      // Bidirectional: the same relationship also runs the other way.
+      const hasReverse = between.some((e) => e.type === edge.type && e.source === edge.target)
       const direction: Direction = (hasReverse)
         ? 'bidirectional'
         : isOutgoing
@@ -117,6 +119,12 @@ export function Inspector({
       groups.get(category)!.neighbors.push({ neighbor, edge, direction })
     }
 
+    // Inferred links go last, so they never push authored ones past the row limit.
+    const inferred = groups.get('inferred')
+    if (inferred) {
+      groups.delete('inferred')
+      groups.set('inferred', inferred)
+    }
     return groups
   }, [neighbors, node])
 
@@ -160,17 +168,20 @@ export function Inspector({
     })
   }
 
-  // Unique edge types present in this node's relationships (for filter strip)
+  // Every type that links this node to a listed neighbor (for the filter strip),
+  // inferred ones last. A pair can carry several links while its row names one,
+  // and the canvas draws them all, so each needs its own toggle here.
   const uniqueEdgeTypes = useMemo(() => {
-    if (!groupedNeighbors) return []
+    if (!neighbors || !node) return []
+    const listed = new Set(neighbors.graph_neighbors.map((n) => n.id))
     const types = new Set<RelationType>()
-    for (const [, { neighbors: items }] of groupedNeighbors) {
-      for (const { edge } of items) {
-        types.add(edge.type)
-      }
+    for (const { source, target, type } of neighbors.edges) {
+      const other = source === node.id ? target : target === node.id ? source : null
+      if (other !== null && listed.has(other)) types.add(type)
     }
-    return Array.from(types)
-  }, [groupedNeighbors])
+    const isInferred = (type: RelationType) => Number(getEdgeStyle(type).category === 'inferred')
+    return Array.from(types).sort((a, b) => isInferred(a) - isInferred(b))
+  }, [neighbors, node])
 
   const totalNeighborCount = neighbors?.graph_neighbors.length ?? 0
 
@@ -197,7 +208,7 @@ export function Inspector({
     if (!groupedNeighbors) return []
     const limit = showAllNeighbors ? Infinity : DEFAULT_NEIGHBOR_LIMIT
     let rendered = 0
-    const result: Array<{ category: string; neighbors: Array<{ neighbor: GraphNode; edge: { type: RelationType; source: string; target: string; strength: number }; direction: Direction }> }> = []
+    const result: Array<{ category: EdgeStyle['category']; neighbors: Array<{ neighbor: GraphNode; edge: { type: RelationType; source: string; target: string; strength: number }; direction: Direction }> }> = []
 
     for (const [category, { neighbors: categoryNeighbors }] of groupedNeighbors) {
       if (rendered >= limit) break
@@ -418,10 +429,10 @@ export function Inspector({
                 <div className="flex items-center gap-2 mb-1.5">
                   <span
                     className="w-1.5 h-1.5 rounded-full"
-                    style={{ backgroundColor: CATEGORY_COLORS[category as keyof typeof CATEGORY_COLORS] }}
+                    style={{ backgroundColor: CATEGORY_COLORS[category] }}
                   />
                   <span className="text-[10px] font-medium text-ink-3 uppercase tracking-wider">
-                    {CATEGORY_LABELS[category] ?? category}
+                    {CATEGORY_LABELS[category]}
                   </span>
                 </div>
 

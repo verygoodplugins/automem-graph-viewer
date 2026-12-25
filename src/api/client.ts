@@ -1,4 +1,5 @@
-import type { GraphSnapshot, GraphNeighbors, GraphStats, GraphNode } from '../lib/types'
+import type { GraphSnapshot, GraphNeighbors, GraphStats, GraphNode, GraphEdge } from '../lib/types'
+import { currentRelationType } from '../lib/edgeStyles'
 import { normalizeNode } from '../lib/normalizeNode'
 import { resolveTypeColors } from '../lib/palette'
 
@@ -194,6 +195,10 @@ export function getSnapshotCap(): number {
   }
 }
 
+function renameLegacyLinks(edges: GraphEdge[]): GraphEdge[] {
+  return edges.map((e) => ({ ...e, type: currentRelationType(e.type) }))
+}
+
 export async function fetchGraphSnapshot(params: SnapshotParams = {}): Promise<GraphSnapshot> {
   const searchParams = new URLSearchParams()
 
@@ -223,6 +228,7 @@ export async function fetchGraphSnapshot(params: SnapshotParams = {}): Promise<G
       ...n,
       color: type_colors[n.type] ?? n.color,
     })),
+    edges: renameLegacyLinks(snapshot.edges),
     meta: { ...snapshot.meta, type_colors },
   }
 }
@@ -247,14 +253,21 @@ export async function fetchGraphNeighbors(
 
   const url = `${getApiBase()}/graph/neighbors/${memoryId}?${searchParams}`
   const response = await fetch(url, { headers: getAuthHeaders() })
-  return handleResponse<GraphNeighbors>(response)
+  const neighbors = await handleResponse<GraphNeighbors>(response)
+  return { ...neighbors, edges: renameLegacyLinks(neighbors.edges) }
 }
 
 export async function fetchGraphStats(): Promise<GraphStats> {
   const response = await fetch(`${getApiBase()}/graph/stats`, { headers: getAuthHeaders() })
   const stats = await handleResponse<GraphStats>(response)
+  const by_relationship: Record<string, number> = {}
+  for (const [stored, count] of Object.entries(stats.by_relationship ?? {})) {
+    const type = currentRelationType(stored)
+    by_relationship[type] = (by_relationship[type] ?? 0) + count
+  }
   return {
     ...stats,
+    by_relationship,
     meta: { ...stats.meta, type_colors: resolveTypeColors(stats.meta?.type_colors) },
   }
 }
