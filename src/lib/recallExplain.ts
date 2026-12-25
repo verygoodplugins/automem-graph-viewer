@@ -29,6 +29,7 @@ export interface ScoredResult {
 /** The part of a /recall response this module reads. */
 export interface ScoredResponse {
   results: ScoredResult[]
+  query?: string
   keywords?: string[]
   vector_search?: { enabled?: boolean; matched?: boolean }
   score_filter?: { filtered_count?: number }
@@ -119,10 +120,18 @@ export interface RecallExplanation {
   score: number | null
   matchType: string | null
   /**
-   * The terms that add up to `score`, largest first. Null when no weights fit
-   * the response, or this result's numbers do not add up to its score.
+   * The terms that add up to `score`, largest first. Null when they cannot be
+   * told: see `gap`.
    */
   parts: SignalPart[] | null
+  /**
+   * Why `parts` is null. `signals`: the server sent none. `weights`: none fit
+   * the response. `sum`: this result does not add up to its score. `split`: it
+   * uses several signals no other result does, so the sum proves the total but
+   * not each share. `slot`: one number is a phrase match or an importance, and
+   * the response does not say which.
+   */
+  gap: 'signals' | 'weights' | 'sum' | 'split' | 'slot' | null
   /** Every signal the server sent that is not zero, unweighted (points = signal). */
   signals: SignalPart[]
   /** The server judged the match weak and scaled the memory's own signals down before scoring. */
@@ -152,8 +161,10 @@ export interface RecallExplain {
   weights: ScoreWeights | null
   /** True when this response alone pins those weights down. */
   weightsProven: boolean
-  /** True when the server sent scores to explain. */
+  /** True when the server sent scores. */
   scored: boolean
+  /** True when it sent the signals behind them too. */
+  hasSignals: boolean
   /** True when the results are enough, and different enough, to work the weights out. */
   determined: boolean
   /** Weights in play here that differ from the code defaults, in words. */
@@ -181,13 +192,17 @@ interface Row {
 const finite = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : 0
 
+const scoreOf = (result: ScoredResult): number | null =>
+  typeof result.final_score === 'number' && Number.isFinite(result.final_score) ? result.final_score : null
+
 function toRow(result: ScoredResult): Row | null {
   const components = result.score_components
   if (!components || typeof components !== 'object') return null
-  if (typeof result.final_score !== 'number' || !Number.isFinite(result.final_score)) return null
+  const score = scoreOf(result)
+  if (score === null) return null
   const values: Record<string, number> = {}
   for (const signal of SIGNALS) values[signal.key] = finite(components[signal.key])
-  return { values, score: result.final_score, replacement: result.match_type === 'state_replacement' }
+  return { values, score, replacement: result.match_type === 'state_replacement' }
 }
 
 function scoreWith(weights: ScoreWeights, row: Row): number {
@@ -299,21 +314,36 @@ function fitWeights(rows: Row[], known: ScoreWeights | null): Proof {
   return { weights: null, proven: false, determined, active }
 }
 
+/**
+ * What the keyword slot of a replacement holds when the search had no words to
+ * count. The server puts importance there when it had nothing to match at all
+ * (`*`, or under three characters). Otherwise it still looks for the whole
+ * phrase ("the"), and the slot is that match, or the importance of an older
+ * memory added for its tag.
+ */
+type ReplacementSlot = 'words' | 'importance' | 'unclear'
+
+function replacementSlot(response: ScoredResponse, noKeywords: boolean): ReplacementSlot {
+  if (!noKeywords) return 'words'
+  if (typeof response.query !== 'string') return 'unclear'
+  const query = response.query.trim()
+  return query === '*' || query.length < 3 ? 'importance' : 'unclear'
+}
+
 const trim = (value: number): string => String(Math.round(value * 1e3) / 1e3)
 
 function partsOf(
   result: ScoredResult,
   row: Row,
   weights: ScoreWeights | null,
-  noKeywords: boolean,
+  slot: ReplacementSlot,
 ): SignalPart[] {
   const trending = result.match_type === 'trending'
   const replacement = result.match_type === 'state_replacement'
   const fromOriginal = !!result.score_components?.original_text
-  // With no words to match the server puts importance in the keyword slot. A
-  // replacement inherits that slot from the older memory, and when the search
-  // had no words to count, importance is the only thing it can hold.
-  const importanceSlot = trending || (replacement && noKeywords)
+  // With nothing to match the server puts importance in the keyword slot, and
+  // a replacement inherits that slot from the older memory.
+  const importanceSlot = trending || (replacement && slot === 'importance')
   const parts: SignalPart[] = []
   for (const def of SIGNALS) {
     const signal = row.values[def.key]
@@ -328,6 +358,9 @@ function partsOf(
       hint = trending
         ? 'No words were matched for this result, so the server counts its importance a second time here.'
         : 'No words were matched for the older memory, so the server counted its importance a second time here.'
+    } else if (def.key === 'keyword' && replacement && slot === 'unclear') {
+      label = 'Phrase or importance'
+      hint = 'The older memory’s match with your whole phrase, or its importance. The response does not say which.'
     } else if (def.key === 'keyword' && replacement) {
       hint = 'How well your words matched this memory’s text or the older memory it replaced, whichever scored higher.'
     } else if (def.key === 'keyword' && fromOriginal) {
@@ -348,12 +381,29 @@ const NOTHING: RecallExplain = {
   weights: null,
   weightsProven: false,
   scored: false,
+  hasSignals: false,
   determined: false,
   customWeights: [],
   keywords: [],
   droppedCount: 0,
   meaning: 'on',
   boost: null,
+}
+
+/** Why this row cannot be broken down, or null when it can. */
+function gapOf(row: Row | null, proof: Proof, unclearSlot: boolean): RecallExplanation['gap'] {
+  if (!row) return 'signals'
+  if (!proof.weights) return 'weights'
+  if (!reproduces(proof.weights, row)) return 'sum'
+  // Only a replacement can use a signal that the results the weights were
+  // worked out from do not. One such signal is settled by the sum. Two could
+  // trade points with each other and still reach the same total.
+  if (proof.proven) {
+    const untested = WEIGHTED.filter((s) => row.values[s.key] !== 0 && !proof.active.includes(s.key))
+    if (untested.length > 1) return 'split'
+  }
+  if (unclearSlot && row.values.keyword !== 0) return 'slot'
+  return null
 }
 
 function explain(response: ScoredResponse, known: ScoreWeights | null): RecallExplain {
@@ -369,31 +419,35 @@ function explain(response: ScoredResponse, known: ScoreWeights | null): RecallEx
   const keywords = Array.isArray(response.keywords)
     ? response.keywords.filter((k): k is string => typeof k === 'string')
     : []
-  const noKeywords = keywords.length === 0
+  const slot = replacementSlot(response, keywords.length === 0)
   const priority = response.context_priority
   const injected = priority?.injected === true
 
   const byId: Record<string, RecallExplanation> = {}
   const order: string[] = []
   let topScore = 0
+  let anyScore = false
   let boosted = false
   results.forEach((result, index) => {
     if (byId[result.id]) return
     const row = rows[index]
     order.push(result.id)
-    if (row && row.score > topScore) topScore = row.score
+    const score = scoreOf(result)
+    if (score !== null) {
+      anyScore = true
+      if (score > topScore) topScore = score
+    }
     if (row && row.values.context !== 0) boosted = true
-    const addsUp = !!row && !!weights && reproduces(weights, row)
     const isReplacement = result.match_type === 'state_replacement'
+    const gap = gapOf(row, proof, isReplacement && slot === 'unclear')
     byId[result.id] = {
       rank: order.length,
-      score: row ? row.score : null,
+      score,
       matchType: typeof result.match_type === 'string' ? result.match_type : null,
       parts:
-        row && addsUp
-          ? partsOf(result, row, weights, noKeywords).sort((a, b) => b.points - a.points)
-          : null,
-      signals: row ? partsOf(result, row, null, noKeywords) : [],
+        row && gap === null ? partsOf(result, row, weights, slot).sort((a, b) => b.points - a.points) : null,
+      gap,
+      signals: row ? partsOf(result, row, null, slot) : [],
       gated: result.score_components?.relevance_gated === true,
       fromOriginal: !!result.score_components?.original_text,
       // The server adds memories for a favoured tag through its "trending"
@@ -418,7 +472,8 @@ function explain(response: ScoredResponse, known: ScoreWeights | null): RecallEx
     barScale: Math.max(1, topScore),
     weights,
     weightsProven: proof.proven,
-    scored: scored.length > 0,
+    scored: anyScore,
+    hasSignals: scored.length > 0,
     determined: proof.determined,
     customWeights,
     keywords,

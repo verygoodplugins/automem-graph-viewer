@@ -92,6 +92,10 @@ play and keeps its default.
 | Does not determine them, the remembered or default set reproduces | that set | "fits", with a note that it is not proven |
 | Does not determine them, nothing reproduces | none | "too few, or too alike", no breakdown |
 
+A replacement can use signals that none of those results use. One such signal
+is settled by its sum. With two or more the shares cannot be told apart, so
+that row gets no breakdown.
+
 Only proven weights are remembered, per server, for the session. That lets a
 later three-result search be explained with weights that fit, and they are
 re-checked against every response. A server's own weights are named in the
@@ -113,7 +117,7 @@ rounded one by one need not add up.
 **List header.** The three tones, then anything that changes how the list
 should be read: meaning search off or empty, a context boost and the language
 the server read into the search, weights that fit but are not proven, or no
-breakdown and why.
+breakdown and why (scores sent without their signals included).
 The rest sits behind "How this list is scored": the bar's scale, the words
 counted, results dropped for low scores, the server's own weights.
 
@@ -134,8 +138,12 @@ unproven weights each get a line.
 Labels say what the number is: "Words found", "Similar meaning", "Whole
 query", "Tag words", "Details match", "Importance", "Newness", "Type
 confidence", "Staying power" (the decay score), "Linked", "Newest here",
-"Context boost", "Shared entity". On a trending row, and on a replacement in a
-search with no counted words, the keyword slot reads "Importance, again".
+"Context boost", "Shared entity". On a trending row the keyword slot reads
+"Importance, again". So does a replacement's when the search had nothing to
+match (`*`, or under three characters). A search like "the" counts no words but
+still matches the whole phrase, and there the response does not say which of
+the two a replacement carries: the slot reads "Phrase or importance" and the row
+gets no breakdown.
 
 **Scene.** Once the server has answered, the spotlight is its results that are
 drawn: loaded, inside the timeline window, passing the tag filter, and narrowed
@@ -148,12 +156,12 @@ effects belong to the results view:
 with a memory selected, edges and the size pulse follow the selection, and
 off-focus results keep a thin tint.
 
-**Flash.** When a term's results arrive, the first 12 that are drawn flash once
+**Flash.** When a term's results arrive, the first 12 that are lit flash once
 in rank order, 90 ms apart, all equally bright (brightness is not rank), through
 the activity bus (group `recall`). No dots travel: nothing moved along a link.
 Once per term, not on a refetch, a type pill or a loaded result. Skipped when a
-memory is selected or motion is reduced, cancelled when the term changes or a
-memory is selected.
+memory is selected or motion is reduced, cancelled when the term changes, a
+memory is selected, or a filter takes one of them out of the light.
 
 **Caption.** While results are on screen: "N of M results in the graph", plus
 what applies: how many are hidden by filters (the max-importance filter

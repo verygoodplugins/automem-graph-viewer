@@ -87,6 +87,17 @@ export function ScoreBar({
   )
 }
 
+/** Why there is no breakdown (see `gap` on RecallExplanation). */
+const GAP_NOTE: Record<NonNullable<RecallExplanation['gap']>, string> = {
+  signals: 'The server sent this score without the signals behind it.',
+  weights:
+    'These are the signals as the server sent them. Its weights could not be worked out from this search, so a long bar here is not necessarily a large part of the score.',
+  sum: 'This result’s numbers do not add up to its score, so only its signals are shown.',
+  split:
+    'This result uses several signals that no other result here does, so their shares of the score cannot be told apart. Only its signals are shown.',
+  slot: 'One of these numbers is a phrase match or an importance, and the server does not say which. Only its signals are shown.',
+}
+
 const SUBHEAD = 'text-[11px] text-ink-3 mb-1'
 
 /**
@@ -114,7 +125,7 @@ export function RecallBreakdown({
   // Only the best-scoring copy of a memory is kept, so a result found another
   // way carries no similarity at all. That is "not scored", not "unlike".
   const unscoredMeaning =
-    !!matchType && matchType !== 'vector' && matchType !== 'state_replacement' && !used.has('vector')
+    rows.length > 0 && !!matchType && matchType !== 'vector' && matchType !== 'state_replacement' && !used.has('vector')
 
   return (
     <div>
@@ -198,13 +209,7 @@ export function RecallBreakdown({
             weights that fit its scores.
           </p>
         )}
-        {!parts && rows.length > 0 && (
-          <p>
-            {explain.weights
-              ? 'This result’s numbers do not add up to its score, so only its signals are shown.'
-              : 'These are the signals as the server sent them. Its weights could not be worked out from this search, so a long bar here is not necessarily a large part of the score.'}
-          </p>
-        )}
+        {explanation.gap && score !== null && <p>{GAP_NOTE[explanation.gap]}</p>}
       </div>
     </div>
   )

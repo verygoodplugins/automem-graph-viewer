@@ -165,7 +165,9 @@ export function SearchResultsList({
           (injected ? ' It also added memories because they carry a matching tag.' : ''),
       )
     }
-    if (!explain.weights) {
+    if (!explain.hasSignals) {
+      caveats.push('This server sent scores without the signals behind them, so there is no breakdown.')
+    } else if (!explain.weights) {
       caveats.push(
         explain.determined
           ? 'These scores do not add up from the signals the server sent, so they are shown without a breakdown.'

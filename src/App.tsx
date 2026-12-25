@@ -413,10 +413,14 @@ export default function App() {
   // the graph spotlight can follow it: narrowing the list narrows the scene.
   // Reset when the term changes — a stale refinement must never silently
   // filter a new query.
+  // Reset during render, not in an effect: a cached search answers at once, and
+  // its results must not be drawn or flashed through the old term's pills.
   const [searchTypeFilter, setSearchTypeFilter] = useState<Set<string>>(new Set())
-  useEffect(() => {
-    setSearchTypeFilter((prev) => (prev.size > 0 ? new Set<string>() : prev))
-  }, [searchTerm])
+  const [typeFilterTerm, setTypeFilterTerm] = useState(searchTerm)
+  if (typeFilterTerm !== searchTerm) {
+    setTypeFilterTerm(searchTerm)
+    if (searchTypeFilter.size > 0) setSearchTypeFilter(new Set())
+  }
 
   // Recent searches: a query is "real" once it has results AND survives a
   // 2.5s dwell (typing intermediates like "groo" → "groover cur" cancel the
@@ -1187,27 +1191,38 @@ export default function App() {
   const searchDimHold =
     searchPending || (!!searchScene && searchScene.drawn.length > 0 && searchScene.lit.size === 0)
 
-  // When a search's results arrive, the best few that are drawn flash once in
+  // When a search's results arrive, the best few that are lit flash once in
   // the server's order. It shows where the top answers sit. All flash equally
   // (brightness is not rank), no dots travel (nothing moved along a link), and
   // it plays once per search: not on a refetch, a type pill or a loaded result.
   const flashTerm = recallData ? recallTerm : ''
-  const flashScope = useRef({ drawn: searchScene?.drawn, selectedId })
-  flashScope.current = { drawn: searchScene?.drawn, selectedId }
+  const flashScope = useRef({ scene: searchScene, selectedId })
+  flashScope.current = { scene: searchScene, selectedId }
+  const flashIds = useRef<string[]>([])
   const [flashCount, setFlashCount] = useState(0)
   useEffect(() => {
     activity.cancelGroup(RECALL_GROUP)
     setFlashCount(0)
-    const { drawn, selectedId: selected } = flashScope.current
+    flashIds.current = []
+    const { scene, selectedId: selected } = flashScope.current
     // Reduced motion: the steady spotlight already marks the results.
-    if (!flashTerm || !drawn || selected || activity.reducedMotion) return
-    const top = drawn.slice(0, RECALL_FLASH_MAX)
+    if (!flashTerm || !scene || selected || activity.reducedMotion) return
+    const top = scene.drawn.filter((id) => scene.lit.has(id)).slice(0, RECALL_FLASH_MAX)
     if (top.length === 0) return
+    flashIds.current = top
     top.forEach((id, i) => activity.fireNode(id, { delayMs: i * RECALL_STEP_MS, group: RECALL_GROUP }))
     setFlashCount(top.length)
     const timer = window.setTimeout(() => setFlashCount(0), top.length * RECALL_STEP_MS + 2500)
     return () => window.clearTimeout(timer)
   }, [flashTerm])
+  // A filter that takes a flashing result out of the light ends the sequence.
+  // The rest is not replayed: it plays once per search.
+  useEffect(() => {
+    if (!searchScene || flashIds.current.every((id) => searchScene.lit.has(id))) return
+    flashIds.current = []
+    activity.cancelGroup(RECALL_GROUP)
+    setFlashCount(0)
+  }, [searchScene])
   // Selecting a memory hands the scene to the hop ripple.
   useEffect(() => {
     if (!selectedId) return
@@ -1620,7 +1635,7 @@ export default function App() {
               {/* Search caption: how much of the result set the scene shows */}
               {searchScene && !selectedNode && searchScene.total > 0 && (
                 <div
-                  className="glass rounded-pill shadow-elev-2 px-3 h-8 flex items-center gap-2 text-xs whitespace-nowrap"
+                  className="glass rounded-2xl shadow-elev-2 px-3 py-1 min-h-8 max-w-full flex flex-wrap items-center gap-x-2 text-xs"
                   title="The search results that are loaded and drawn are lit. When results arrive, the best few of those flash once in the order the server ranked them. The order is the ranking, not a path: nothing travelled between them."
                   role="status"
                 >
