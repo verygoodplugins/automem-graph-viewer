@@ -454,6 +454,8 @@ class ActivityBus {
     const now = this.timeFor(group, realNow)
     this.backdrops = this.backdrops.filter((b) => {
       if (b.group !== group || b.released) return true
+      // Whatever was to take over later is dropped here, so nothing hands over.
+      if (b.handover !== undefined && b.handover > now) b.handover = undefined
       const from = this.backdropLevel(b, realNow)
       if (from <= 0) return false // still waiting its turn, or over
       const stays = Array.from(b.litAt).filter(([id, at]) => at <= now && !cut?.(id))
@@ -465,7 +467,12 @@ class ActivityBus {
     this.fires.forEach((list, id) => {
       let w = 0
       for (let i = 0; i < list.length; i++) {
-        if (list[i].group !== group || (list[i].at <= now && !cut?.(id))) list[w++] = list[i]
+        const f = list[i]
+        if (f.group === group) {
+          if (f.at > now || cut?.(id)) continue
+          if (f.handover !== undefined && f.handover > now) f.handover = undefined
+        }
+        list[w++] = f
       }
       this.fireCount -= list.length - w
       list.length = w

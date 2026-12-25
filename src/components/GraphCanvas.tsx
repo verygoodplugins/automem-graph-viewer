@@ -15,6 +15,7 @@
  */
 
 import {
+  Suspense,
   useRef,
   useMemo,
   useState,
@@ -1728,19 +1729,22 @@ function Scene({
           />
         )}
         {displayConfig.showLabels && (
-          <RecallTitles
-            nodes={layoutNodes}
-            pinnedIds={recallOpen && spotlightActive ? matchingIds : null}
-            labelledIds={[selectedNode?.id, hoveredNode?.id]}
-            isShown={isShown}
-            radiusOf={(node) =>
-              node.radius *
-              importanceSizeFactor(relativeImportance(node.importance, importanceScale)) *
-              displayConfig.nodeSizeScale
-            }
-            animatedPositions={animPositions}
-            nodeIdToIdx={nodeIdToIdx}
-          />
+          // Its font may still be loading. The scene does not wait for it.
+          <Suspense fallback={null}>
+            <RecallTitles
+              nodes={layoutNodes}
+              pinnedIds={recallOpen && spotlightActive ? matchingIds : null}
+              labelledIds={[selectedNode?.id, hoveredNode?.id]}
+              isShown={isShown}
+              radiusOf={(node) =>
+                node.radius *
+                importanceSizeFactor(relativeImportance(node.importance, importanceScale)) *
+                displayConfig.nodeSizeScale
+              }
+              animatedPositions={animPositions}
+              nodeIdToIdx={nodeIdToIdx}
+            />
+          </Suspense>
         )}
       </group>
 

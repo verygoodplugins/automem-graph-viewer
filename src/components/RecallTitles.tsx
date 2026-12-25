@@ -8,16 +8,20 @@ import type { SimulationNode } from "@/lib/types";
 
 /** Text height on screen, at any zoom: a recall is read from the overview. */
 const TITLE_PX = 13;
-/** Average glyph width, as a share of the height. */
-const GLYPH = 0.52;
 const GAP_PX = 7;
+/** Of the text height. */
+const OUTLINE = 0.12;
 /** A lit memory is drawn this much larger than at rest (swell and glow). */
 const LIT_RADIUS = 1.4;
 /** Over the scene, whatever is in front. */
 const TITLE_RENDER_ORDER = 10;
 
-/** Text with troika's opacities, which are written per frame. */
-type TitleText = THREE.Mesh & { fillOpacity: number; outlineOpacity: number };
+/** The parts of troika's text used here. `blockBounds` is there once it is laid out. */
+type TitleText = THREE.Mesh & {
+  fillOpacity: number;
+  outlineOpacity: number;
+  textRenderInfo?: { blockBounds: [number, number, number, number] } | null;
+};
 interface Title {
   group: THREE.Group;
   offset: THREE.Group;
@@ -85,6 +89,9 @@ export function RecallTitles({
 
   useFrame(() => {
     const now = performance.now();
+    // Before anything else: hiding the text must hold for the very next draw,
+    // not from when React has taken the titles away.
+    titles.current.forEach((title) => (title.group.visible = false));
     const next = new Set<string>();
     if (activity.titles) {
       if (pinnedIds) pinnedIds.forEach((id) => next.add(id));
@@ -108,16 +115,24 @@ export function RecallTitles({
 
     const placed: { id: string; title: Title; level: number; x: number; y: number; r: number }[] = [];
     const taken: Box[] = [];
-    for (const id of mounted.current) {
+    // The recall that is playing names its results first, in its own order.
+    const order = new Set<string>(pinnedIds ?? []);
+    if (!pinnedIds) {
+      for (let i = activity.backdrops.length - 1; i >= 0; i--) {
+        const b = activity.backdrops[i];
+        b.litAt.forEach((_, id) => {
+          if (activity.litIn(b, id, now) > 0.01) order.add(id);
+        });
+      }
+    }
+    for (const id of order) {
       const title = titles.current.get(id);
       const idx = nodeIdToIdx.get(id);
-      if (!title) continue;
-      title.group.visible = false;
-      if (idx === undefined || labelledIds.includes(id) || !isShown(id)) continue;
+      if (!title || idx === undefined || labelledIds.includes(id) || !isShown(id)) continue;
       const level = pinnedIds ? 1 : activity.litLevel(id, now);
       const node = nodes[idx];
       const ap = animatedPositions.current;
-      if (level <= 0.01 || !node || idx * 3 + 2 >= ap.length) continue;
+      if (!node || idx * 3 + 2 >= ap.length) continue;
       title.group.position.set(ap[idx * 3], ap[idx * 3 + 1], ap[idx * 3 + 2]);
       v.world.copy(title.group.position).applyMatrix4(root.current.matrixWorld);
       const depth =
@@ -136,7 +151,9 @@ export function RecallTitles({
     }
 
     for (const { id, title, level, x, y, r } of placed) {
-      const w = ((title.text.userData.chars as number) * GLYPH * TITLE_PX) / 2;
+      const bounds = title.text.textRenderInfo?.blockBounds;
+      if (!bounds) continue;
+      const w = (Math.max(-bounds[0], bounds[2]) + OUTLINE) * TITLE_PX;
       const h = TITLE_PX * 0.65;
       const side = r + GAP_PX + w;
       const up = r + GAP_PX + h;
@@ -147,9 +164,9 @@ export function RecallTitles({
         [-side, 0],
       ];
       const kept = slots.current.get(id);
-      const order = [0, 1, 2, 3];
-      if (kept !== undefined) order.unshift(kept);
-      for (const slot of order) {
+      const tries = [0, 1, 2, 3];
+      if (kept !== undefined) tries.unshift(kept);
+      for (const slot of tries) {
         const [dx, dy] = spots[slot];
         const box = { x0: x + dx - w, x1: x + dx + w, y0: y + dy - h, y1: y + dy + h };
         if (box.x0 < 0 || box.x1 > size.width || box.y0 < 0 || box.y1 > size.height) continue;
@@ -170,7 +187,6 @@ export function RecallTitles({
       {ids.map((id) => {
         const node = nodes[nodeIdToIdx.get(id) ?? -1];
         if (!node) return null;
-        const text = memoryTitle(node.content);
         return (
           <group
             key={id}
@@ -191,13 +207,12 @@ export function RecallTitles({
                   color="#f1f5f9"
                   anchorX="center"
                   anchorY="middle"
-                  outlineWidth={0.12}
+                  outlineWidth={OUTLINE}
                   outlineColor="#000000"
                   renderOrder={TITLE_RENDER_ORDER}
                   material={material}
-                  userData={{ chars: text.length }}
                 >
-                  {text}
+                  {memoryTitle(node.content)}
                 </Text>
               </group>
             </Billboard>
