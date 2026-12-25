@@ -350,10 +350,16 @@ export function useHandGestures(options: UseHandGesturesOptions = {}) {
       // Initialize camera
       const camera = new Camera(video, {
         onFrame: async () => {
-          // Guard against calling send() after close()
-          if (cancelled) return
+          // camera_utils never ends its frame loop, so this closure outlives the
+          // run. Go through the refs: holding the engine here would keep every
+          // closed one, and its WebGL context, for the life of the page.
+          const engine = handsRef.current
+          if (cancelled || !engine || !videoRef.current) return
           try {
-            await hands.send({ image: video })
+            await engine.send({ image: videoRef.current })
+            // Turned off while the engine was still loading: cleanup's close()
+            // had nothing to free yet.
+            if (cancelled) engine.close()
           } catch (e) {
             // Ignore errors during cleanup (BindingError from deleted WASM object)
             if (!cancelled) {
