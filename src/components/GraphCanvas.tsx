@@ -2197,6 +2197,12 @@ function InstancedNodes({
   timeTravelActiveRef.current = timeTravelActive;
   timeTravelVisibleNodesRef.current = timeTravelVisibleNodes;
 
+  // Like the hover above: a timeline step alone touches no R3F prop either.
+  useEffect(
+    () => invalidate(),
+    [timeTravelActive, timeTravelVisibleNodes, invalidate],
+  );
+
   // Refs for tag filtering state (needed for useFrame closure)
   const hasTagFilterRef = useRef(hasTagFilter);
   const tagFilteredNodeIdsRef = useRef(tagFilteredNodeIds);
