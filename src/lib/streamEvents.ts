@@ -1,4 +1,5 @@
 import type { StreamEvent } from '@/api/stream'
+import { currentRelationType } from '@/lib/edgeStyles'
 
 /**
  * Turns raw activity-stream events into ticker rows.
@@ -55,7 +56,7 @@ function plural(count: number, one: string, many: string): string {
 }
 
 function relationLabel(type: string): string {
-  return type.toLowerCase().replace(/_/g, ' ')
+  return currentRelationType(type).toLowerCase().replace(/_/g, ' ')
 }
 
 function compact<T>(values: (T | null | undefined | false)[]): T[] {
@@ -155,7 +156,7 @@ export function describeEvent(
         label: 'Linked',
         facts: compact([
           plural(count, 'link', 'links'),
-          strList(d.relation_types).map(relationLabel).join(', ') || null,
+          Array.from(new Set(strList(d.relation_types).map(relationLabel))).join(', ') || null,
         ]),
         text: null,
         nodeIds: [],

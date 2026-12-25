@@ -1,4 +1,5 @@
 import type { GraphSnapshot, GraphNeighbors, GraphStats, GraphNode, GraphEdge } from '../lib/types'
+import { currentRelationType } from '../lib/edgeStyles'
 import { normalizeNode } from '../lib/normalizeNode'
 import { resolveTypeColors } from '../lib/palette'
 
@@ -194,12 +195,8 @@ export function getSnapshotCap(): number {
   }
 }
 
-// Old names of DISCOVERED. AutoMem renames them on links since 0.15, but its stats
-// still count them under these names. Rename both, so every surface agrees.
-const LEGACY_DISCOVERED = new Set(['EXPLAINS', 'SHARES_THEME', 'PARALLEL_CONTEXT'])
-
 function renameLegacyLinks(edges: GraphEdge[]): GraphEdge[] {
-  return edges.map((e) => (LEGACY_DISCOVERED.has(e.type) ? { ...e, type: 'DISCOVERED' } : e))
+  return edges.map((e) => ({ ...e, type: currentRelationType(e.type) }))
 }
 
 export async function fetchGraphSnapshot(params: SnapshotParams = {}): Promise<GraphSnapshot> {
@@ -263,11 +260,10 @@ export async function fetchGraphNeighbors(
 export async function fetchGraphStats(): Promise<GraphStats> {
   const response = await fetch(`${getApiBase()}/graph/stats`, { headers: getAuthHeaders() })
   const stats = await handleResponse<GraphStats>(response)
-  const by_relationship = { ...stats.by_relationship }
-  for (const legacy of LEGACY_DISCOVERED) {
-    if (!by_relationship[legacy]) continue
-    by_relationship.DISCOVERED = (by_relationship.DISCOVERED ?? 0) + by_relationship[legacy]
-    delete by_relationship[legacy]
+  const by_relationship: Record<string, number> = {}
+  for (const [stored, count] of Object.entries(stats.by_relationship ?? {})) {
+    const type = currentRelationType(stored)
+    by_relationship[type] = (by_relationship[type] ?? 0) + count
   }
   return {
     ...stats,

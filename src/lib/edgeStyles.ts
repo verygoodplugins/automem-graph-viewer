@@ -114,6 +114,15 @@ export const EDGE_STYLES: Record<RelationType, EdgeStyle> = {
   },
 }
 
+// Old names of DISCOVERED. AutoMem renames them on links since 0.15, but its stats
+// still count them under these names. Every type off the wire goes through this,
+// so all surfaces agree.
+const LEGACY_DISCOVERED = new Set(['EXPLAINS', 'SHARES_THEME', 'PARALLEL_CONTEXT'])
+
+export function currentRelationType(type: string): RelationType {
+  return LEGACY_DISCOVERED.has(type) ? 'DISCOVERED' : (type as RelationType)
+}
+
 /**
  * Get style for a relationship type. A type this build does not know (the server
  * also writes SUMMARIZES, for one) gets a neutral style under its own name, so it
