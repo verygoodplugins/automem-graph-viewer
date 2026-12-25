@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { Search, X, History } from 'lucide-react'
 import type { FilterChip } from '@/hooks/useFilterChips'
+import { shortcutsBlocked } from '@/lib/shortcuts'
 
 export interface RecentSearch {
   term: string
@@ -132,22 +133,16 @@ export function SearchBar({
     if (!shortcutsEnabled) return
 
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
-      const target = event.target
-      const isTypingContext =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
+      if (shortcutsBlocked(event)) return
 
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        if (!isTypingContext) {
-          event.preventDefault()
-          inputRef.current?.focus()
-          inputRef.current?.select()
-        }
+        event.preventDefault()
+        inputRef.current?.focus()
+        inputRef.current?.select()
         return
       }
 
-      if (!isTypingContext && event.key === '/') {
+      if (event.key === '/') {
         event.preventDefault()
         inputRef.current?.focus()
       }

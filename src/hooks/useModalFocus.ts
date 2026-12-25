@@ -33,6 +33,11 @@ export function useModalFocus(ref: RefObject<HTMLElement>, open: boolean): void 
     return () => {
       document.removeEventListener('keydown', wrapTab)
       if (opener instanceof HTMLElement) opener.focus()
+      // Opened with nothing focused, there is no control to give focus back to.
+      // An overlay that is still fading out must not keep it: its search box
+      // would go on taking every key as typing.
+      const kept = document.activeElement
+      if (kept instanceof HTMLElement && overlay.contains(kept)) kept.blur()
     }
   }, [ref, open])
 }

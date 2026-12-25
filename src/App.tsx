@@ -61,7 +61,7 @@ import {
 } from './lib/types'
 import type { GestureState } from './hooks/useHandGestures'
 import { matchesSearch } from './lib/searchMatch'
-import { hasCommandModifier, modalOpen, shortcutsBlocked } from './lib/shortcuts'
+import { hasCommandModifier, keyTakenByFocus, modalOpen, shortcutsBlocked } from './lib/shortcuts'
 
 // Default gesture state for when not tracking
 const DEFAULT_GESTURE_STATE: GestureState = {
@@ -973,19 +973,21 @@ export default function App() {
     enabled: isAuthenticated && !shortcutsHelpOpen,
   })
 
-  // Toggle tag cloud with 'T' key
+  // Toggle tag cloud with 'T' key. The open cloud is a modal dialog itself, so
+  // closing it only asks that the T is not being typed into its search box.
   useEffect(() => {
     if (!isAuthenticated) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (shortcutsBlocked(e) || hasCommandModifier(e)) return
+      const blocked = tagCloudVisible ? keyTakenByFocus(e) : shortcutsBlocked(e)
+      if (blocked || hasCommandModifier(e)) return
       if (e.key === 't' || e.key === 'T') {
         setTagCloudVisible(prev => !prev)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isAuthenticated])
+  }, [isAuthenticated, tagCloudVisible])
 
   // Shared breadcrumb navigation callback (used by keyboard + Breadcrumbs component)
   const nodesRef = useRef(nodes)
@@ -1014,8 +1016,8 @@ export default function App() {
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!hasCommandModifier(e) || (e.key !== '[' && e.key !== ']')) return
-      // Nothing moves behind the help overlay, which lists these keys, but the
-      // browser must not take them as its own Back / Forward and leave the app.
+      // Nothing moves behind a modal dialog (the help overlay lists these keys), but
+      // the browser must not take them as its own Back / Forward and leave the app.
       if (modalOpen()) {
         e.preventDefault()
         return
