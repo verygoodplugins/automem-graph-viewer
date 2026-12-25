@@ -209,7 +209,15 @@ Rules that keep it safe:
 
 Pause freezes both halves. Events are held (200 at most, the ticker shows
 "200+" past that) and replayed in order on resume with the time they actually
-arrived. A wiring that comes due or lands while paused is parked and runs on
+arrived. Live animation already on screen stops where it is. Everything the
+stream fires carries the `live` group, and the bus holds that group's clock
+(`holdGroup`, `releaseGroup`): a dot stays on its edge, a lit memory holds its
+level, a staged fire stays staged, and all of it carries on from the same
+point on resume. A ripple or path pulse started during the pause is another
+group and plays normally. Two things are not frozen: the layout keeps
+settling, and a memory drawn in the last 1.5 s before the pause finishes
+growing in (that grow-in is shared with manual expansion and runs on the wall
+clock). A wiring that comes due or lands while paused is parked and runs on
 resume, and so do events parked behind an overview reload. Enrichment progress
 is not a row, so it is not held as an event. An `enrichment.complete` that
 arrives during a pause is remembered by id (200 at most) and applied after the
@@ -297,6 +305,8 @@ Fibonacci index put every late arrival at the same pole).
   manual expand path has none either.
 - The stream keeps the server and token it connected with. Changing them in
   another tab does not reconnect this one.
+- Held live pulses keep their slots in the 400-pulse pool. A path found while
+  a full pool is paused lights its nodes without travelling dots.
 
 ## Verified, and not
 
@@ -313,9 +323,11 @@ recall with no query, a failed consolidation, arrow keys inside the ticker list
 leaving the selection alone, a pause taken right after a new memory was drawn
 with its enrichment finishing during the pause (links drawn on resume), a link
 drawn from the event when the neighbours response leaves it out (and not
-doubled when it is there), a row caught in the batching window by Pause, and a
+doubled when it is there), a row caught in the batching window by Pause, a
 filter changed and changed back during a slow overview load with a link
-arriving in the gap (711 to 712 edges after the reset).
+arriving in the gap (711 to 712 edges after the reset), and a link pulse
+stopped 177 ms into its run by Pause, unmoved 3 s later while a ripple-group
+fire kept fading, then finishing and lighting its target after resume.
 
 Not verified:
 

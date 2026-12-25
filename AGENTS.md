@@ -51,7 +51,8 @@ Light means *important or active*, nothing else. Resting brightness is a functio
 - A dot is only drawn along an edge that is drawn. `Scene` builds `drawnPairs` with the same visibility rules `BatchedEdges` uses (relationship toggle, time travel, tag filter). Change those rules in both places.
 - The stream (`src/api/stream.ts`) is a `fetch` body reader, not `EventSource`, so the token stays in the `X-API-Key` header. It has no event ids and no replay: treat it as a live view, never as a log to reconcile state from.
 - The stream is owned by `LiveActivityPanel`, not `App`: ticker state changes several times a second on a busy store and must not re-render the canvas tree. The connection stays open across overview reloads; scene changes wait until the reducer holds the new graph.
-- Pause freezes the ticker and the scene. Memory text in the ticker is masked by default and the reveal is session-only (never persisted).
+- Pause freezes the ticker and the scene. Events are held, and live animation already on screen stops in place: everything the stream fires carries `LIVE_GROUP`, and the bus holds that group's clock until resume. A ripple or path pulse started meanwhile still plays. The layout and a node's 1.5 s grow-in are not frozen. Read a fire's or pulse's time through `activity.timeFor`, never straight off `performance.now()`.
+- Memory text in the ticker is masked by default and the reveal is session-only (never persisted).
 - `memory.recall` events carry no result ids, so a recall appears in the ticker only. The hop ripple is graph reachability, not a picture of how recall works; keep its caption honest.
 
 **Key component / hook roles:**

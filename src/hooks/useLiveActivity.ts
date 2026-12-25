@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { connectActivityStream, type StreamEvent, type StreamStatus } from '@/api/stream'
 import { fetchGraphNeighbors, getSnapshotCap } from '@/api/client'
-import { activity } from '@/lib/activity'
+import { activity, LIVE_GROUP } from '@/lib/activity'
 import { getEdgeStyle } from '@/lib/edgeStyles'
 import { describeEvent, type ActivityItem } from '@/lib/streamEvents'
 import type { RawNode } from '@/lib/normalizeNode'
@@ -438,7 +438,7 @@ function createLiveWiring(ctx: () => WiringContext) {
     g.append({ nodes, edges, anchors })
 
     const born = !!opts.birth && !centerInView
-    if (born) activity.fireNode(center.id, { intensity: 1.3, delayMs: 120 })
+    if (born) activity.fireNode(center.id, { intensity: 1.3, delayMs: 120, group: LIVE_GROUP })
 
     // Draw the new links in. A link an event announced travels the way the
     // event said; the rest fan out from the memory that was just wired.
@@ -465,6 +465,7 @@ function createLiveWiring(ctx: () => WiringContext) {
         delayMs: 300 + i * stagger,
         durationMs: 700,
         intensity: 1.1,
+        group: LIVE_GROUP,
       })
     })
 
@@ -479,7 +480,7 @@ function createLiveWiring(ctx: () => WiringContext) {
         if (id && (num(d.count) ?? 1) === 1) {
           if (inView(id)) {
             // Already here (a re-store, or a replayed event): flash, re-wire.
-            activity.fireNode(id, { intensity: 1.2 })
+            activity.fireNode(id, { intensity: 1.2, group: LIVE_GROUP })
             schedule(id, WIRE_FALLBACK_MS, {})
             return
           }
@@ -519,8 +520,8 @@ function createLiveWiring(ctx: () => WiringContext) {
         const link: LinkHint = { from: a, to: b, relation, strength: num(d.strength) }
         if (hasA && hasB) {
           ctx().graph.append({ nodes: [], edges: [announcedEdge(link)] })
-          activity.fireNode(a, { intensity: 1.1 })
-          activity.firePulse(a, b, { delayMs: 120, durationMs: 760, intensity: 1.2 })
+          activity.fireNode(a, { intensity: 1.1, group: LIVE_GROUP })
+          activity.firePulse(a, b, { delayMs: 120, durationMs: 760, intensity: 1.2, group: LIVE_GROUP })
           return
         }
         if (hasA || hasB) {
@@ -530,7 +531,7 @@ function createLiveWiring(ctx: () => WiringContext) {
           // not be among them.)
           const here = hasA ? a : b
           const other = hasA ? b : a
-          activity.fireNode(here, { intensity: 0.9 })
+          activity.fireNode(here, { intensity: 0.9, group: LIVE_GROUP })
           if (arriving.has(other) || hasRoomForArrival()) {
             schedule(other, 300, { adopt: true, anchor: here, links: [link] })
           }
@@ -546,13 +547,13 @@ function createLiveWiring(ctx: () => WiringContext) {
 
       case 'memory.update': {
         const id = str(d.id)
-        if (id && inView(id)) activity.fireNode(id, { intensity: 0.9 })
+        if (id && inView(id)) activity.fireNode(id, { intensity: 0.9, group: LIVE_GROUP })
         return
       }
 
       case 'memory.delete': {
         const id = str(d.id)
-        if (id && inView(id)) activity.fireNode(id, { intensity: 0.6 })
+        if (id && inView(id)) activity.fireNode(id, { intensity: 0.6, group: LIVE_GROUP })
         return
       }
 
@@ -720,6 +721,17 @@ export function useLiveActivity({
     deferredRef.current = []
     deferred.forEach((event) => wiring.apply(event))
   }, [wiring])
+
+  // Pause also stops the live animation already on screen: dots stay on their
+  // edges and lit memories hold, then carry on from there. Released on resume
+  // and on unmount (Live switched off), before the replay below fires anything
+  // new. A ripple or path pulse the user starts meanwhile is another group and
+  // keeps playing.
+  useEffect(() => {
+    if (!paused) return
+    activity.holdGroup(LIVE_GROUP)
+    return () => activity.releaseGroup(LIVE_GROUP)
+  }, [paused])
 
   // Resume: run what came due while paused, then replay what was held, in
   // order and stamped with the time each event actually arrived.

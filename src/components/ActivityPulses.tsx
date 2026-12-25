@@ -126,7 +126,7 @@ export function ActivityPulses({
     const pulses = activity.pulses
     if (pulses.length === 0) {
       if (geometry.drawRange.count !== 0) geometry.setDrawRange(0, 0)
-      if (!activity.idle) state.invalidate()
+      if (activity.animating) state.invalidate()
       return
     }
 
@@ -149,7 +149,8 @@ export function ActivityPulses({
     let finished = false
     for (let i = 0; i < pulses.length && n + TRAIL <= MAX_POINTS; i++) {
       const pulse = pulses[i]
-      const elapsed = now - pulse.at
+      // The pulse's own clock: a held group (Pause) stops where it is.
+      const elapsed = activity.timeFor(pulse.group, now) - pulse.at
       if (elapsed < 0) continue // staged for later
       const t = elapsed / pulse.duration
       if (t >= 1) {
@@ -224,7 +225,7 @@ export function ActivityPulses({
     }
     geometry.setDrawRange(0, n)
     if (finished) activity.sweep(now)
-    state.invalidate()
+    if (activity.animating) state.invalidate()
   })
 
   // Drawn after the nodes: pulses don't write depth, so if they went first a

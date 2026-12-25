@@ -19,7 +19,16 @@
  *
  * Times are `performance.now()` milliseconds. A fire/pulse may be scheduled in
  * the future (`delayMs`) — that is how a ripple is staged hop by hop.
+ *
+ * A group can be held (`holdGroup`): its clock stops, so its dots, lit nodes
+ * and staged fires stay exactly where they are until `releaseGroup`. That is
+ * how Pause freezes the live stream's animation without touching a ripple the
+ * user starts meanwhile. Anything that reads an item's time goes through
+ * `timeFor`.
  */
+
+/** Everything the live stream fires. Pause holds this group. */
+export const LIVE_GROUP = 'live'
 
 /** Linear attack: how long a node takes to reach full brightness. */
 export const FIRE_ATTACK_MS = 90
@@ -62,7 +71,7 @@ export interface EdgePulse {
 export interface FireOptions {
   delayMs?: number
   intensity?: number
-  /** Tag so a whole staged animation can be cancelled (see `cancelGroup`). */
+  /** Tag so a whole staged animation can be cancelled or held (see `cancelGroup`, `holdGroup`). */
   group?: string
 }
 
@@ -86,6 +95,8 @@ class ActivityBus {
   private fires = new Map<string, NodeFire[]>()
   private fireCount = 0
   private listeners = new Set<Listener>()
+  /** Held groups, each with the time its clock stopped at. */
+  private held = new Map<string, number>()
 
   /** Live pulses. The renderer iterates this; `sweep` compacts it. */
   pulses: EdgePulse[] = []
@@ -105,20 +116,76 @@ class ActivityBus {
     return this.fireCount === 0
   }
 
+  /**
+   * Something is still moving. A render-on-demand loop keeps itself awake
+   * while this is true; a scene where all that is left is held can rest.
+   */
+  get animating(): boolean {
+    if (this.idle) return false
+    if (this.held.size === 0) return true
+    for (const p of this.pulses) {
+      if (p.group === undefined || !this.held.has(p.group)) return true
+    }
+    for (const list of this.fires.values()) {
+      for (const f of list) {
+        if (f.group === undefined || !this.held.has(f.group)) return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * The clock an item of `group` runs on: `now`, or the moment its group was
+   * held. Elapsed time for a fire or pulse is `timeFor(item.group, now) - item.at`.
+   */
+  timeFor(group: string | undefined, now: number): number {
+    if (group === undefined || this.held.size === 0) return now
+    return this.held.get(group) ?? now
+  }
+
+  /**
+   * Freeze `group` where it is: dots stop on their edges, lit nodes hold their
+   * level, staged fires stay staged. Other groups keep running.
+   */
+  holdGroup(group: string): void {
+    if (!this.held.has(group)) this.held.set(group, performance.now())
+  }
+
+  /** Let a held group carry on from exactly where it stopped. */
+  releaseGroup(group: string): void {
+    const heldAt = this.held.get(group)
+    if (heldAt === undefined) return
+    this.held.delete(group)
+    const shift = performance.now() - heldAt
+    for (const p of this.pulses) {
+      if (p.group === group) p.at += shift
+    }
+    this.fires.forEach((list) => {
+      for (const f of list) {
+        if (f.group === group) f.at += shift
+      }
+    })
+    this.notify()
+  }
+
   fireNode(id: string, opts: FireOptions = {}): void {
     if (!id) return
-    const at = performance.now() + (opts.delayMs ?? 0)
+    const now = performance.now()
+    const at = this.timeFor(opts.group, now) + (opts.delayMs ?? 0)
     let list = this.fires.get(id)
     if (!list) {
       list = []
       this.fires.set(id, list)
     }
     if (list.length >= MAX_FIRES_PER_NODE) {
-      // Evict the fire that started longest ago (the most decayed), never one
+      // Evict the fire that has run longest (the most decayed), never one
       // still staged for the future — insertion order is not start order.
+      // Measured on each fire's own clock: a held fire has not aged since its
+      // group stopped, however long ago that was.
+      const ran = (f: NodeFire) => this.timeFor(f.group, now) - f.at
       let oldest = 0
       for (let i = 1; i < list.length; i++) {
-        if (list[i].at < list[oldest].at) oldest = i
+        if (ran(list[i]) > ran(list[oldest])) oldest = i
       }
       list.splice(oldest, 1)
       this.fireCount--
@@ -146,7 +213,7 @@ class ActivityBus {
     this.pulses.push({
       source,
       target,
-      at: performance.now() + delayMs,
+      at: this.timeFor(opts.group, performance.now()) + delayMs,
       duration,
       intensity,
       color: opts.color,
@@ -165,7 +232,7 @@ class ActivityBus {
     let level = 0
     let expired = 0
     for (let i = 0; i < list.length; i++) {
-      const elapsed = now - list[i].at
+      const elapsed = this.timeFor(list[i].group, now) - list[i].at
       if (elapsed > FIRE_LIFETIME_MS) {
         expired++
         continue
@@ -185,7 +252,7 @@ class ActivityBus {
       let w = 0
       for (let i = 0; i < this.pulses.length; i++) {
         const p = this.pulses[i]
-        if (now - p.at < p.duration) this.pulses[w++] = p
+        if (this.timeFor(p.group, now) - p.at < p.duration) this.pulses[w++] = p
       }
       this.pulses.length = w
     }
@@ -200,7 +267,7 @@ class ActivityBus {
    * on its own — cutting it would snap the scene dark in a single frame.
    */
   cancelGroup(group: string): void {
-    const now = performance.now()
+    const now = this.timeFor(group, performance.now())
     this.pulses = this.pulses.filter((p) => p.group !== group)
     this.fires.forEach((list, id) => {
       let w = 0
@@ -230,7 +297,7 @@ class ActivityBus {
   private pruneList(id: string, list: NodeFire[], now: number): void {
     let w = 0
     for (let i = 0; i < list.length; i++) {
-      if (now - list[i].at <= FIRE_LIFETIME_MS) list[w++] = list[i]
+      if (this.timeFor(list[i].group, now) - list[i].at <= FIRE_LIFETIME_MS) list[w++] = list[i]
     }
     this.fireCount -= list.length - w
     list.length = w
