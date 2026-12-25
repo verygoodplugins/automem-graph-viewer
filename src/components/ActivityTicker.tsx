@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import {
   Activity,
   ChevronDown,
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import type { StreamStatus } from '@/api/stream'
 import { TYPE_COLORS } from '@/lib/palette'
-import type { ActivityItem, ActivityKind } from '@/lib/streamEvents'
+import { recallInView, type ActivityItem, type ActivityKind, type RecallRef } from '@/lib/streamEvents'
 import type { MemoryType } from '@/lib/types'
 
 /**
@@ -31,6 +31,9 @@ import type { MemoryType } from '@/lib/types'
  *    inspector show memory text exactly as they always have.
  *  - IT CAN BE PAUSED. Anything that moves on its own gets a pause control;
  *    while paused the scene holds still too, and events are replayed on resume.
+ *
+ * A recall row says how many of its results are in view and opens as a whole
+ * (see useOpenRecall). Any other row selects the memory it names.
  *
  * Kind is carried by a monochrome icon plus a word. Colour stays reserved for
  * memory type, the same as everywhere else in the app.
@@ -115,6 +118,11 @@ interface ActivityTickerProps {
   /** Memories currently in view; rows naming one of them are clickable. */
   nodeIds: ReadonlySet<string>
   onSelectNode: (id: string) => void
+  /** Memories drawn and not dimmed by a filter; a recall row counts its results in here. */
+  drawnIds: ReadonlySet<string>
+  /** The recall that is open on the graph. Its row is pressed. */
+  openRecall: RecallRef | null
+  onToggleRecall: (recall: RecallRef) => void
 }
 
 export function ActivityTicker({
@@ -130,6 +138,9 @@ export function ActivityTicker({
   onToggleCollapsed,
   nodeIds,
   onSelectNode,
+  drawnIds,
+  openRecall,
+  onToggleRecall,
 }: ActivityTickerProps) {
   const { label, tone } = STATUS_COPY[status]
   // Row ages ("12s", "3m"). Only ticks while there are rows on screen.
@@ -240,6 +251,9 @@ export function ActivityTicker({
                     showText={showText}
                     targetId={item.nodeIds.find((id) => nodeIds.has(id))}
                     onSelectNode={onSelectNode}
+                    recallFact={item.recall && recallFact(item.recall, drawnIds)}
+                    recallOpen={!!item.recall && item.recall === openRecall}
+                    onToggleRecall={onToggleRecall}
                   />
                 ))}
               </ol>
@@ -251,19 +265,36 @@ export function ActivityTicker({
   )
 }
 
+/** "6 in view", counted against the scene as it is now: loading the rest raises it. */
+function recallFact(recall: RecallRef, drawnIds: ReadonlySet<string>): string {
+  return recallInView(recall, recall.ids.filter((id) => drawnIds.has(id)).length)
+}
+
 function TickerRow({
   item,
   now,
   showText,
   targetId,
   onSelectNode,
+  recallFact,
+  recallOpen,
+  onToggleRecall,
 }: {
   item: ActivityItem
   now: number
   showText: boolean
   targetId: string | undefined
   onSelectNode: (id: string) => void
+  recallFact: string | undefined
+  recallOpen: boolean
+  onToggleRecall: (recall: RecallRef) => void
 }) {
+  const { recall } = item
+  // A recall's count is why the row can be opened, so its facts wrap (between
+  // facts, not inside one) where other rows cut them short.
+  const facts = recall
+    ? [...item.facts, recallFact, recall.elapsed].filter(Boolean)
+    : item.facts
   const Icon = KIND_ICON[item.kind]
   const swatch = item.memoryType ? TYPE_COLORS[item.memoryType as MemoryType] : undefined
 
@@ -271,8 +302,8 @@ function TickerRow({
     <>
       <Icon className="w-3.5 h-3.5 mt-0.5 flex-shrink-0 text-ink-3" aria-hidden="true" />
       <span className="min-w-0 flex-1">
-        <span className="flex items-baseline gap-1.5">
-          <span className="text-ink">{item.label}</span>
+        <span className={recall ? 'block' : 'flex items-baseline gap-1.5'}>
+          <span className="text-ink whitespace-nowrap">{item.label}</span>
           {swatch && (
             <span
               className="w-1.5 h-1.5 rounded-full flex-shrink-0 self-center"
@@ -280,7 +311,18 @@ function TickerRow({
               aria-hidden="true"
             />
           )}
-          <span className="text-ink-3 text-xs truncate">{item.facts.join(' · ')}</span>
+          {recall ? (
+            <span className="ml-1.5 text-ink-3 text-xs">
+              {facts.map((fact, i) => (
+                <Fragment key={i}>
+                  {i > 0 && ' · '}
+                  <span className="whitespace-nowrap">{fact}</span>
+                </Fragment>
+              ))}
+            </span>
+          ) : (
+            <span className="text-ink-3 text-xs truncate">{facts.join(' · ')}</span>
+          )}
         </span>
         {item.text &&
           (showText ? (
@@ -306,7 +348,17 @@ function TickerRow({
   const rowClass = 'flex items-start gap-2 w-full px-3 py-1.5 text-left'
   return (
     <li>
-      {targetId ? (
+      {recall ? (
+        <button
+          type="button"
+          onClick={() => onToggleRecall(recall)}
+          className={`${rowClass} transition-colors ${recallOpen ? 'bg-white/10' : 'hover:bg-white/5'}`}
+          title={recallOpen ? 'Close this recall' : 'Show the memories this recall returned'}
+          aria-pressed={recallOpen}
+        >
+          {body}
+        </button>
+      ) : targetId ? (
         <button
           type="button"
           onClick={() => onSelectNode(targetId)}

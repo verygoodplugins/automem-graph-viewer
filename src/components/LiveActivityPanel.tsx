@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useLiveActivity } from '@/hooks/useLiveActivity'
 import { usePersistentState } from '@/hooks/usePersistentState'
 import type { ExpandableGraph } from '@/hooks/useExpandableGraph'
+import type { RecallRef } from '@/lib/streamEvents'
 import { ActivityTicker } from './ActivityTicker'
 
 /**
@@ -26,6 +27,12 @@ interface LiveActivityPanelProps {
   /** Memories a ticker row may select: in view and not hidden. */
   selectableIds: ReadonlySet<string>
   onSelectNode: (id: string) => void
+  /** Memories that are drawn and not dimmed: what "in view" counts for a recall. */
+  drawnIds: ReadonlySet<string>
+  /** `drawnIds` while a recall may flash them, null while the user's focus has the scene. */
+  recallFlashIds: ReadonlySet<string> | null
+  openRecall: RecallRef | null
+  onToggleRecall: (recall: RecallRef) => void
 }
 
 export function LiveActivityPanel({
@@ -35,6 +42,10 @@ export function LiveActivityPanel({
   types,
   selectableIds,
   onSelectNode,
+  drawnIds,
+  recallFlashIds,
+  openRecall,
+  onToggleRecall,
 }: LiveActivityPanelProps) {
   // Pause is a "hold on a second" control, so it does not survive a reload.
   const [paused, setPaused] = useState(false)
@@ -50,6 +61,7 @@ export function LiveActivityPanel({
     snapshotKey,
     minImportance,
     types,
+    recallFlashIds,
   })
 
   return (
@@ -66,6 +78,9 @@ export function LiveActivityPanel({
       onToggleCollapsed={() => setCollapsed((c) => !c)}
       nodeIds={selectableIds}
       onSelectNode={onSelectNode}
+      drawnIds={drawnIds}
+      openRecall={openRecall}
+      onToggleRecall={onToggleRecall}
     />
   )
 }

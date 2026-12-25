@@ -18,6 +18,18 @@ export type ActivityKind =
   | 'consolidate'
   | 'other'
 
+/** A recall that can be opened on the graph. */
+export interface RecallRef {
+  /** Result ids in the order returned, without repeats. The server sends the first 25. */
+  ids: string[]
+  /** How many results the recall had. Can be more than `ids` names. */
+  total: number
+  /** One of the viewer's own searches, not an agent's recall. */
+  own: boolean
+  /** How long it took, ready to show ("41 ms"). */
+  elapsed: string | null
+}
+
 export interface ActivityItem {
   key: number
   kind: ActivityKind
@@ -29,6 +41,11 @@ export interface ActivityItem {
   text: string | null
   /** Memories this event names, primary first. Empty when it names none. */
   nodeIds: string[]
+  /**
+   * The memories a recall returned, when the server names them. Kept apart from
+   * `nodeIds`: a recall is opened as a whole, it does not select one memory.
+   */
+  recall?: RecallRef
   /** Memory type, when the event carries one (drives the swatch). */
   memoryType?: string
   receivedAt: number
@@ -59,6 +76,28 @@ function relationLabel(type: string): string {
   return currentRelationType(type).toLowerCase().replace(/_/g, ' ')
 }
 
+/**
+ * The result ids of a `memory.recall` event, in the order returned. Null when
+ * the server does not send them, which is not the same as a recall that found
+ * nothing.
+ */
+export function recallResultIds(event: StreamEvent): string[] | null {
+  const raw = event.data.result_ids
+  if (!Array.isArray(raw)) return null
+  return Array.from(new Set(strList(raw).filter((id) => id.length > 0)))
+}
+
+/**
+ * How much of a recall the graph shows. Counts only what the server named: it
+ * sends the first 25 ids of a larger recall.
+ */
+export function recallInView(recall: RecallRef, inView: number): string {
+  const named = recall.ids.length
+  return named < recall.total
+    ? `${inView} of the first ${named} in view`
+    : `${inView} in view`
+}
+
 function compact<T>(values: (T | null | undefined | false)[]): T[] {
   return values.filter((v): v is T => v != null && v !== false)
 }
@@ -69,11 +108,13 @@ function compact<T>(values: (T | null | undefined | false)[]): T[] {
  *
  * `receivedAt` is when the event ARRIVED. Pass it for anything described
  * later than that (events held while paused), or a replayed row reads "now".
+ * `own` marks a recall as one of the viewer's own searches (see lib/ownRecalls).
  */
 export function describeEvent(
   event: StreamEvent,
   key: number,
   receivedAt: number = Date.now(),
+  own = false,
 ): ActivityItem | null {
   const d = event.data
   const base = { key, receivedAt }
@@ -114,19 +155,25 @@ export function describeEvent(
       // placeholder. It is not private text and must not be drawn as a mask.
       const query = str(d.query)
       const hasQuery = query !== null && query !== '(no query)'
+      // An older server does not say WHICH memories a recall returned, and a
+      // recall can find nothing. Either way it is listed and cannot be opened.
+      const ids = recallResultIds(event)
+      const recall: RecallRef | undefined = ids?.length
+        ? { ids, total: Math.max(results ?? 0, ids.length), own, elapsed: ms(d.elapsed_ms) }
+        : undefined
       return {
         ...base,
         kind: 'recall',
-        label: 'Recalled',
+        label: own ? 'Your search' : 'Recalled',
         facts: compact([
           !hasQuery && 'no query',
           results != null && plural(results, 'result', 'results'),
-          ms(d.elapsed_ms),
+          // With `recall` set the row puts its in-view count before the time.
+          !recall && ms(d.elapsed_ms),
         ]),
         text: hasQuery ? query : null,
-        // The server does not say WHICH memories a recall returned, so a
-        // recall can be listed but not lit on the graph.
         nodeIds: [],
+        recall,
       }
     }
 

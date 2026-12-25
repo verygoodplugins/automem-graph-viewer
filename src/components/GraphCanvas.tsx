@@ -188,11 +188,12 @@ interface GraphCanvasProps {
   // Type refinement from the search sidebar's pills — the graph spotlight
   // follows it so narrowing the list narrows the scene too.
   searchTypeFilter?: Set<string>;
-  // The search results to light, once the server has answered: already
-  // narrowed by the parent to what is drawn and to the list's type pills.
-  // Null while there is no answer (loading or failed); the spotlight then
-  // falls back to loaded memories whose text contains the term.
-  searchSpotlightIds?: Set<string> | null;
+  // The memories to light: a search's results once the server has answered, or
+  // those of a recall opened from the ticker. Already narrowed by the parent to
+  // what is drawn and to the list's type pills. Null when there are none, or
+  // while a search has no answer (loading or failed); a search then falls back
+  // to loaded memories whose text contains the term.
+  spotlightIds?: Set<string> | null;
   // Keep the scene dimmed although nothing is lit: a search is loading (so the
   // scene does not blink bright between one term's results and the next), or
   // the list's type pills leave none of the drawn results.
@@ -249,7 +250,7 @@ export function GraphCanvas({
   importanceScale,
   frontierCount = 0,
   searchTypeFilter,
-  searchSpotlightIds,
+  spotlightIds,
   searchDimHold,
   onReheatReady,
   onResetViewReady,
@@ -398,7 +399,7 @@ export function GraphCanvas({
           importanceScale={importanceScale}
           frontierCount={frontierCount}
           searchTypeFilter={searchTypeFilter}
-          searchSpotlightIds={searchSpotlightIds}
+          spotlightIds={spotlightIds}
           searchDimHold={searchDimHold}
           onReheatReady={onReheatReady}
           onResetViewReady={onResetViewReady}
@@ -489,7 +490,7 @@ function Scene({
   importanceScale,
   frontierCount = 0,
   searchTypeFilter,
-  searchSpotlightIds,
+  spotlightIds,
   searchDimHold = false,
   onReheatReady,
   onResetViewReady,
@@ -1146,15 +1147,16 @@ function Scene({
     [layoutNodes],
   );
 
-  // The search spotlight. Once the server has answered it is exactly its
-  // results (a match by meaning need not contain the words, and a memory that
-  // merely contains them is not a result). Until then, and if the search
-  // fails, it is the loaded memories whose text contains the term, narrowed
-  // by the list's type pills.
+  // The spotlight. For an opened recall it is that recall's results. For a
+  // search, once the server has answered, it is exactly its results (a match
+  // by meaning need not contain the words, and a memory that merely contains
+  // them is not a result). Until then, and if the search fails, it is the
+  // loaded memories whose text contains the term, narrowed by the list's type
+  // pills.
   const searchLower = searchTerm.trim().toLowerCase();
   const matchingIds = useMemo(() => {
+    if (spotlightIds) return spotlightIds;
     if (!searchLower) return new Set<string>();
-    if (searchSpotlightIds) return searchSpotlightIds;
     const typeGate = searchTypeFilter && searchTypeFilter.size > 0 ? searchTypeFilter : null;
     return new Set(
       layoutNodes
@@ -1163,11 +1165,12 @@ function Scene({
         )
         .map((n) => n.id),
     );
-  }, [layoutNodes, searchLower, searchTypeFilter, searchSpotlightIds]);
+  }, [layoutNodes, searchLower, searchTypeFilter, spotlightIds]);
 
-  // Spotlight is active only in the "results view": a search is running, it has
-  // matches, and NO node is selected. When a node is selected we hand the scene
-  // over to selection-focus dimming instead (one clean switch, no double-dim).
+  // Spotlight is active only in the "results view": a search or an opened recall
+  // has something to light, and NO node is selected. When a node is selected we
+  // hand the scene over to selection-focus dimming instead (one clean switch, no
+  // double-dim).
   // `searchDimHold` keeps the dim with nothing to light (see the prop).
   const spotlightActive =
     !selectedNode && (matchingIds.size > 0 || (searchDimHold && !!searchLower));
@@ -1610,7 +1613,6 @@ function Scene({
           timeTravelVisibleNodes={timeTravelVisibleNodes}
           tagFilteredNodeIds={tagFilteredNodeIds}
           hasTagFilter={hasTagFilter}
-          searchTerm={searchTerm}
           searchMatchingIds={matchingIds}
           spotlightActive={spotlightActive}
         />
@@ -1629,7 +1631,6 @@ function Scene({
           animatedPositions={animPositions}
           selectedNode={selectedNode}
           hoveredNode={hoveredNode}
-          searchTerm={searchTerm}
           matchingIds={matchingIds}
           spotlightActive={spotlightActive}
           connectedIds={connectedIds}
@@ -1700,7 +1701,6 @@ function Scene({
             nodes={layoutNodes}
             selectedNode={selectedNode}
             hoveredNode={hoveredNode}
-            searchTerm={searchTerm}
             labelFadeDistance={displayConfig.labelFadeDistance}
             matchingIds={matchingIds}
             isShown={isShown}
@@ -1744,7 +1744,6 @@ interface BatchedEdgesProps {
   timeTravelVisibleNodes?: Set<string>;
   tagFilteredNodeIds?: Set<string>;
   hasTagFilter?: boolean;
-  searchTerm?: string;
   searchMatchingIds?: Set<string>;
   // The search spotlight owns the scene (results view). Off while a memory is
   // selected: the selection's own dimming must not be applied on top of it.
@@ -1765,7 +1764,6 @@ function BatchedEdges({
   timeTravelVisibleNodes,
   tagFilteredNodeIds,
   hasTagFilter = false,
-  searchTerm,
   searchMatchingIds,
   spotlightActive = false,
 }: BatchedEdgesProps) {
@@ -1849,7 +1847,6 @@ function BatchedEdges({
 
       const isSearchRelevant =
         spotlightActive &&
-        searchTerm &&
         searchMatchingIds &&
         searchMatchingIds.has(edge.source) &&
         searchMatchingIds.has(edge.target);
@@ -1858,8 +1855,6 @@ function BatchedEdges({
       // recede into the web. Special states (path/highlight/search) override it.
       const strength = typeof edge.strength === "number" ? edge.strength : 0.5;
       const strengthBoost = 0.45 + 0.9 * Math.max(0, Math.min(1, strength));
-
-      const spotlightOn = spotlightActive && !!searchTerm;
 
       let alpha = style.opacity * linkOpacity * focusOpacity * strengthBoost;
       if (isInPath) {
@@ -1873,7 +1868,7 @@ function BatchedEdges({
         alpha = 0.9 * Math.min(1, style.opacity / 0.6);
       } else if (isSearchRelevant) {
         alpha = Math.min(1, alpha * 2.0);
-      } else if (spotlightOn) {
+      } else if (spotlightActive) {
         // Results view: the ~7k-edge web recedes with the non-matching nodes
         // so the spotlighted matches own the scene.
         alpha *= 0.3;
@@ -1905,7 +1900,6 @@ function BatchedEdges({
     timeTravelVisibleNodes,
     tagFilteredNodeIds,
     hasTagFilter,
-    searchTerm,
     searchMatchingIds,
     spotlightActive,
   ]);
@@ -2053,7 +2047,6 @@ interface InstancedNodesProps {
   animatedPositions: React.MutableRefObject<Float32Array>;
   selectedNode: GraphNode | null;
   hoveredNode: GraphNode | null;
-  searchTerm: string;
   matchingIds: Set<string>;
   spotlightActive: boolean;
   connectedIds: Set<string>;
@@ -2081,7 +2074,6 @@ function InstancedNodes({
   animatedPositions,
   selectedNode,
   hoveredNode,
-  searchTerm,
   matchingIds,
   spotlightActive,
   connectedIds,
@@ -2401,7 +2393,7 @@ function InstancedNodes({
     nodes.forEach((node, i) => {
       const isSelected = selectedNode?.id === node.id;
       const isHovered = hoveredNode?.id === node.id;
-      const isSearchMatch = !!searchTerm && matchingIds.has(node.id);
+      const isSearchMatch = matchingIds.has(node.id);
       // Detail view: a search match that isn't the selection or one of its
       // neighbors. Keep it faintly accent-lit so results aren't lost behind the
       // selection-focus dimming.
@@ -2687,7 +2679,6 @@ interface LODLabelsProps {
   nodes: SimulationNode[];
   selectedNode: GraphNode | null;
   hoveredNode: GraphNode | null;
-  searchTerm: string;
   matchingIds: Set<string>;
   isShown: (id: string) => boolean;
   labelFadeDistance?: number;
@@ -2699,7 +2690,6 @@ function LODLabels({
   nodes,
   selectedNode,
   hoveredNode,
-  searchTerm,
   matchingIds,
   isShown,
   labelFadeDistance = LABEL_DISTANCE_THRESHOLD,
@@ -2723,7 +2713,7 @@ function LODLabels({
 
       const isSelected = selectedNode?.id === node.id;
       const isHovered = hoveredNode?.id === node.id;
-      const isSearchMatch = !!searchTerm && matchingIds.has(node.id);
+      const isSearchMatch = matchingIds.has(node.id);
 
       if (isSelected || isHovered) {
         priorityNodes.push(node);

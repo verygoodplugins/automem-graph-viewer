@@ -32,6 +32,7 @@ import { TimelineBar } from './components/TimelineBar'
 import { TagCloud } from './components/TagCloud'
 import { KeyboardShortcutsHelp } from './components/KeyboardShortcutsHelp'
 import { LiveActivityPanel } from './components/LiveActivityPanel'
+import { RecallCaption } from './components/RecallCaption'
 import { Legend } from './components/Legend'
 import { usePersistentState } from './hooks/usePersistentState'
 import { useHandLockAndGrab } from './hooks/useHandLockAndGrab'
@@ -40,6 +41,7 @@ import { useHandPlayback } from './hooks/useHandPlayback'
 import { useTagCloud } from './hooks/useTagCloud'
 import { useFilterChips } from './hooks/useFilterChips'
 import { useBreadcrumbs } from './hooks/useBreadcrumbs'
+import { useOpenRecall } from './hooks/useOpenRecall'
 import { useKeyboardNavigation } from './hooks/useKeyboardNavigation'
 import { usePathfinding } from './hooks/usePathfinding'
 import { useTimeTravel } from './hooks/useTimeTravel'
@@ -61,6 +63,7 @@ import {
   DEFAULT_RELATIONSHIP_VISIBILITY,
 } from './lib/types'
 import type { GestureState } from './hooks/useHandGestures'
+import type { RecallRef } from './lib/streamEvents'
 import { isRelationVisible } from './lib/edgeStyles'
 import { matchesSearch } from './lib/searchMatch'
 import { hasCommandModifier, keyTakenByFocus, modalOpen, shortcutsBlocked } from './lib/shortcuts'
@@ -307,12 +310,16 @@ export default function App() {
   const handleReheat = useCallback(() => reheatRef.current?.(), [])
   const handleResetView = useCallback(() => resetViewRef.current?.(), [])
 
+  /** Set below, where the opened recall is: signing out closes it too. */
+  const closeRecallRef = useRef(() => {})
+
   // Signing out unmounts the panel but not App. A selection that survived it
   // would sit behind a closed inspector, and picking it again would not reopen it.
   // Runs on sign-in too, for a pick that landed while the connect screen was up.
   useEffect(() => {
     setSelectedNode(null)
     setSearchTerm('')
+    closeRecallRef.current()
   }, [isAuthenticated])
 
   // Imperative camera-navigation handle, populated by GraphCanvas. Used by the
@@ -923,6 +930,7 @@ export default function App() {
       // Starting/changing a search shows the results list — clear any open node so
       // the sidebar switches from single-node detail back to the results view.
       setSelectedNode(null)
+      closeRecallRef.current()
     }
     setSearchTerm(term)
   }, [sound.playSearch])
@@ -1061,8 +1069,9 @@ export default function App() {
 
   // --- Live pulse ---------------------------------------------------------
   // Four things drive the activity bus (lib/activity): the server's event
-  // stream (LiveActivityPanel), a hop ripple when a memory is selected, a
-  // pulse down a found path, and a flash of a search's results in rank order.
+  // stream (LiveActivityPanel: stores, links, updates, recalls), a hop ripple
+  // when a memory is selected, a pulse down a found path, and a flash of a
+  // search's results in rank order.
   // GraphCanvas only reads the bus; nothing here re-renders the scene.
 
   // A ticker row may only select a memory that is actually drawn: in view,
@@ -1076,6 +1085,63 @@ export default function App() {
     })
     return shown
   }, [visibleNodeIds, timeTravelVisible])
+
+  // Drawn and not dimmed by the tag filter: what a search or a recall may light.
+  const tagVisible = tagCloud.hasActiveFilter ? tagCloud.filteredNodeIds : null
+  const drawnIds = useMemo(() => {
+    if (!tagVisible) return tickerSelectableIds
+    const drawn = new Set<string>()
+    tickerSelectableIds.forEach((id) => {
+      if (tagVisible.has(id)) drawn.add(id)
+    })
+    return drawn
+  }, [tickerSelectableIds, tagVisible])
+  // Loaded, whether or not the max-importance filter draws it.
+  const loadedIds = useMemo(
+    () => (nodes === rawNodes ? visibleNodeIds : new Set(rawNodes.map((n) => n.id))),
+    [nodes, rawNodes, visibleNodeIds],
+  )
+
+  // A recall opened from its ticker row. It takes the scene the way a search
+  // does, so only one of them has it: opening a recall clears the search, the
+  // selection and the path, and starting a search or a path closes the recall.
+  // Selecting a memory is a look inside it: deselecting comes back.
+  const openedRecall = useOpenRecall({ graph, loadedIds, drawnIds })
+  const { recall: openRecall, open: showRecall, close: closeRecall } = openedRecall
+  closeRecallRef.current = closeRecall
+  const { cancelPathSelection } = pathfinding
+  const handleToggleRecall = useCallback(
+    (recall: RecallRef) => {
+      if (recall === openRecall) {
+        closeRecall()
+        return
+      }
+      setSelectedNode(null)
+      setSearchTerm('')
+      cancelPathSelection()
+      showRecall(recall)
+    },
+    [openRecall, closeRecall, showRecall, cancelPathSelection],
+  )
+  const pathActive = pathfinding.isSelectingTarget || pathfinding.targetId !== null
+  useEffect(() => {
+    if (pathActive) closeRecall()
+  }, [pathActive, closeRecall])
+  // Escape deselects first (useKeyboardNavigation), then closes the recall.
+  const recallHasScene = openRecall !== null && !selectedNode
+  useEffect(() => {
+    if (!isAuthenticated || !recallHasScene) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || shortcutsBlocked(e) || hasCommandModifier(e)) return
+      closeRecall()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isAuthenticated, recallHasScene, closeRecall])
+
+  // A live recall flashes only while nothing the user is looking at has the scene.
+  const recallFlashIds =
+    searchActive || selectedNode || pathActive || openRecall ? null : drawnIds
 
   const handleActivitySelect = useCallback(
     (id: string) => {
@@ -1157,12 +1223,6 @@ export default function App() {
   // shows, so the list and the scene always narrow the same way. Null while
   // there is no answer (loading or failed): the scene then falls back to
   // loaded memories whose text contains the term.
-  const tagVisible = tagCloud.hasActiveFilter ? tagCloud.filteredNodeIds : null
-  // Loaded, whether or not the max-importance filter draws it.
-  const loadedIds = useMemo(
-    () => (nodes === rawNodes ? visibleNodeIds : new Set(rawNodes.map((n) => n.id))),
-    [nodes, rawNodes, visibleNodeIds],
-  )
   const searchScene = useMemo(() => {
     if (!recallData) return null
     const typeGate = searchTypeFilter.size > 0 ? searchTypeFilter : null
@@ -1172,11 +1232,7 @@ export default function App() {
     let hidden = 0
     for (const id of recallData.explain.order) {
       if (!loadedIds.has(id)) continue
-      if (
-        !visibleNodeIds.has(id) ||
-        !tickerSelectableIds.has(id) ||
-        (tagVisible && !tagVisible.has(id))
-      ) {
+      if (!drawnIds.has(id)) {
         hidden++
         continue
       }
@@ -1184,7 +1240,7 @@ export default function App() {
       if (!typeGate || typeGate.has(typeById?.get(id) ?? '')) lit.add(id)
     }
     return { drawn, lit, hidden, total: recallData.explain.order.length }
-  }, [recallData, searchTypeFilter, loadedIds, visibleNodeIds, tickerSelectableIds, tagVisible])
+  }, [recallData, searchTypeFilter, loadedIds, drawnIds])
   // Nothing to light, yet the scene stays dimmed: a search is loading, or the
   // type pills leave none of the drawn results. Without this the scene would
   // return to full brightness, as if every memory matched.
@@ -1261,6 +1317,7 @@ export default function App() {
           onChange={handleSearch}
           className="flex-1 max-w-xl min-w-[220px]"
           shortcutsEnabled={!shortcutsHelpOpen}
+          clearOn={openRecall}
           chips={filterChips.chips}
           onRemoveChip={filterChips.removeChip}
           onClearAll={filterChips.clearAll}
@@ -1566,7 +1623,7 @@ export default function App() {
                 selectedNode={selectedNode}
                 hoveredNode={hoveredNode}
                 searchTerm={searchTerm}
-                searchSpotlightIds={searchScene?.lit ?? null}
+                spotlightIds={(searchActive ? searchScene?.lit : openedRecall.scene?.lit) ?? null}
                 searchDimHold={searchDimHold}
                 onNodeSelect={handleNodeSelect}
                 onNodeHover={handleNodeHover}
@@ -1614,6 +1671,10 @@ export default function App() {
                   types={filters.types}
                   selectableIds={tickerSelectableIds}
                   onSelectNode={handleActivitySelect}
+                  drawnIds={drawnIds}
+                  recallFlashIds={recallFlashIds}
+                  openRecall={openRecall}
+                  onToggleRecall={handleToggleRecall}
                 />
               )}
 
@@ -1632,6 +1693,9 @@ export default function App() {
                   ))}
                 </div>
               )}
+
+              {/* Opened recall: how much of it is in view, and a way to load the rest */}
+              {!selectedNode && <RecallCaption opened={openedRecall} />}
 
               {/* Search caption: how much of the result set the scene shows */}
               {searchScene && !selectedNode && searchScene.total > 0 && (

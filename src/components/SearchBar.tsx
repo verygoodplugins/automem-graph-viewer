@@ -31,6 +31,8 @@ interface SearchBarProps {
   searchLoading?: boolean
   /** Recently settled searches, most recent first (offered on focus when empty). */
   recentSearches?: RecentSearch[]
+  /** Empties the box, unsearched typing included, whenever this becomes a new value. */
+  clearOn?: object | null
 }
 
 export function SearchBar({
@@ -48,6 +50,7 @@ export function SearchBar({
   searchResultCapped = false,
   searchLoading = false,
   recentSearches = [],
+  clearOn = null,
 }: SearchBarProps) {
   const [localValue, setLocalValue] = useState(value)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -115,6 +118,12 @@ export function SearchBar({
   useEffect(() => {
     setLocalValue(value)
   }, [value])
+
+  // Something else took the scene. Typing that has not been searched yet goes
+  // too: its timer would start a search on top of it.
+  useEffect(() => {
+    if (clearOn) setLocalValue('')
+  }, [clearOn])
 
   // Auto-scroll chip strip to end when chips change
   useEffect(() => {

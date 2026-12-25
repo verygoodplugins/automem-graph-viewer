@@ -2,6 +2,7 @@ import type { GraphSnapshot, GraphNeighbors, GraphStats, GraphNode, GraphEdge } 
 import { currentRelationType } from '../lib/edgeStyles'
 import { normalizeNode } from '../lib/normalizeNode'
 import { resolveTypeColors } from '../lib/palette'
+import { noteOwnRecall } from '../lib/ownRecalls'
 import { resolveConnection, type ResolvedConnection } from '../lib/connection'
 
 const SERVER_KEY = 'automem_server'
@@ -100,6 +101,17 @@ export function getConnectionInfo(): ConnectionInfo {
   }
 }
 
+/** A request the server answered with an error. `status` tells "gone" from "failed". */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
 async function handleResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const text = await response.text()
@@ -110,7 +122,7 @@ async function handleResponse<T>(response: Response): Promise<T> {
     } catch {
       message = text || message
     }
-    throw new Error(message)
+    throw new ApiError(message, response.status)
   }
   return response.json()
 }
@@ -298,8 +310,18 @@ export async function fetchRecall(query: string, limit: number = MAX_RECALL): Pr
   searchParams.set('limit', String(Math.min(Math.max(1, limit), MAX_RECALL)))
 
   const url = `${getApiBase()}/recall?${searchParams}`
-  const response = await fetch(url, { headers: getAuthHeaders() })
-  return handleResponse<RecallResponse>(response)
+  const headers = getAuthHeaders()
+  // The activity stream announces this search too, before it is answered.
+  const settle = noteOwnRecall(query)
+  let ids: string[] | undefined
+  try {
+    const response = await fetch(url, { headers })
+    const recall = await handleResponse<RecallResponse>(response)
+    ids = recall.results.map((r) => r.id)
+    return recall
+  } finally {
+    settle(ids)
+  }
 }
 
 /**

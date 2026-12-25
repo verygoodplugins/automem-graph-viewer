@@ -27,8 +27,16 @@
  * `timeFor`.
  */
 
-/** Everything the live stream fires. Pause holds this group. */
+/** What the live stream fires for stores, links, updates and deletes. */
 export const LIVE_GROUP = 'live'
+/**
+ * The results of someone else's recall, off the live stream. A group of its
+ * own, so taking up a search or a selection stops a recall flash and leaves a
+ * new memory or link playing.
+ */
+export const LIVE_RECALL_GROUP = 'live-recall'
+/** Everything the live stream fires. Pause holds these. */
+export const LIVE_GROUPS = [LIVE_GROUP, LIVE_RECALL_GROUP] as const
 
 /** Linear attack: how long a node takes to reach full brightness. */
 export const FIRE_ATTACK_MS = 90
