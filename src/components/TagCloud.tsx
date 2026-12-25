@@ -71,6 +71,9 @@ export function TagCloud({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && visible) {
+        // Closing can drop aria-modal before the next window listener runs, and
+        // that one would then take the same Escape as "deselect".
+        e.preventDefault()
         onClose()
       }
     }
@@ -95,6 +98,8 @@ export function TagCloud({
         ref={containerRef}
         tabIndex={-1}
         role="dialog"
+        // Off while it fades out, so the shortcuts are back as soon as it closes.
+        aria-modal={visible}
         aria-label="Tag cloud"
         className={`
           relative outline-none max-w-3xl w-full mx-4 max-h-[80vh]
