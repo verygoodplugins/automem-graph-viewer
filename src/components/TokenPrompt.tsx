@@ -1,6 +1,6 @@
 import { useState, FormEvent } from 'react'
 import { KeyRound, ArrowRight, AlertCircle, Server } from 'lucide-react'
-import { checkHealth, setServerConfig } from '../api/client'
+import { checkHealth, getConnectionInfo, setServerConfig } from '../api/client'
 import { HOSTED_SERVER_URL, describeConnectError, getDefaultServerUrl } from '../lib/serverUrl'
 
 interface TokenPromptProps {
@@ -8,7 +8,16 @@ interface TokenPromptProps {
 }
 
 export function TokenPrompt({ onSubmit }: TokenPromptProps) {
-  const [serverUrl, setServerUrl] = useState(getDefaultServerUrl)
+  // linkServer: a server this page's link names but that is not in use
+  // (lib/connection.ts). It is shown as text only. The field is never filled
+  // from the link.
+  // embedded: under /viewer/ the page connects to its own origin whatever is
+  // saved, so the field shows that origin and is not editable.
+  const [{ embedded, unusedLinkServer: linkServer }] = useState(getConnectionInfo)
+  const [serverUrl, setServerUrl] = useState(() =>
+    embedded ? window.location.origin : getDefaultServerUrl(!!linkServer)
+  )
+  const [startedWithoutServer] = useState(() => !serverUrl)
   const [token, setToken] = useState('')
   const [isValidating, setIsValidating] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -65,13 +74,28 @@ export function TokenPrompt({ onSubmit }: TokenPromptProps) {
                 type="url"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                placeholder={HOSTED_SERVER_URL}
-                className="w-full pl-10 pr-4 py-3 bg-black/30 border border-white/10 rounded-lg focus:border-accent focus:ring-1 focus:ring-accent outline-none transition-colors text-ink placeholder-ink-3"
+                placeholder={linkServer ? 'https://' : HOSTED_SERVER_URL}
+                className={`w-full pl-10 pr-4 py-3 bg-black/30 border border-white/10 rounded-lg focus:border-accent focus:ring-1 focus:ring-accent outline-none transition-colors placeholder-ink-3 ${
+                  embedded ? 'text-ink-3' : 'text-ink'
+                }`}
+                readOnly={embedded}
+                autoFocus={startedWithoutServer}
               />
             </div>
             <p className="mt-1 text-xs text-ink-4">
-              Your AutoMem server endpoint
+              {embedded
+                ? 'This page connects to the server it is served from'
+                : 'Your AutoMem server endpoint'}
             </p>
+            {linkServer && (
+              <p className="mt-2 text-xs text-ink-3 break-words">
+                This link names{' '}
+                <span className="font-mono text-ink-2 break-all select-all">{linkServer}</span>.{' '}
+                {embedded
+                  ? 'This page only connects to its own server, so that one was not used.'
+                  : 'To connect to it, enter its full http(s) URL here with its token.'}
+              </p>
+            )}
           </div>
 
           {/* API Token */}
@@ -89,7 +113,7 @@ export function TokenPrompt({ onSubmit }: TokenPromptProps) {
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="Enter your AutoMem API token"
                 className="w-full pl-10 pr-4 py-3 bg-black/30 border border-white/10 rounded-lg focus:border-accent focus:ring-1 focus:ring-accent outline-none transition-colors text-ink placeholder-ink-3"
-                autoFocus
+                autoFocus={!startedWithoutServer}
               />
             </div>
           </div>

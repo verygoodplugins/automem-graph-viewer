@@ -152,6 +152,8 @@ export default function App() {
   const [liveEnabled, setLiveEnabled] = usePersistentState('automem_live_enabled', true)
   const [legendOpen, setLegendOpen] = usePersistentState('automem_legend_open', true)
   const [settingsPanelOpen, setSettingsPanelOpen] = useState(false)
+  // Bumped by the connection toast's "Details" to scroll Settings to Connection.
+  const [revealConnection, setRevealConnection] = useState(0)
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false)
   const [statusMessage, setStatusMessage] = useState<{
     text: string
@@ -643,21 +645,38 @@ export default function App() {
     if (!data || connectionToastShownRef.current) return
     connectionToastShownRef.current = true
     const info = getConnectionInfo()
-    if (info.embedded || info.tokenFromUrl) {
+    if (info.embedded || info.tokenFromUrl || info.unusedLinkServer) {
       let host = info.serverUrl
       try {
         host = new URL(info.serverUrl).host
       } catch {
         // Relative base — keep as-is.
       }
-      showStatus(`Connected to ${host}`)
+      if (info.unusedLinkServer) {
+        // The link named a server that was not used (no token with it, or not
+        // a full http(s) URL). Say which server answered. Settings → Connection
+        // has the why, so Details opens the panel and brings that section up.
+        // The full server here, not just its host: the link's server can differ
+        // from it by scheme or path alone.
+        showStatus(`Connected to ${info.serverUrl}. This link's server was not used.`, {
+          actionLabel: 'Details',
+          onAction: () => {
+            setSettingsPanelOpen(true)
+            setRevealConnection((n) => n + 1)
+          },
+          durationMs: 8000,
+        })
+      } else {
+        showStatus(`Connected to ${host}`)
+      }
     }
   }, [data, showStatus])
 
   // Sign out / re-enter credentials: URL-borne tokens (?token=, #token=) outrank
   // localStorage in the auth chain, so clearing storage alone wouldn't sign a
   // shared-link session out — strip them from the URL too, then TokenPrompt
-  // renders naturally via isAuthenticated.
+  // renders naturally via isAuthenticated. The link's ?server= stays: without
+  // a token it selects nothing, and the connect form names it.
   const handleReenterCredentials = useCallback(() => {
     const url = new URL(window.location.href)
     url.searchParams.delete('token')
@@ -670,6 +689,7 @@ export default function App() {
       url.hash = rest ? `#${rest}` : ''
     }
     window.history.replaceState(null, '', url.toString())
+    setRevealConnection(0)
     clearAuth()
   }, [clearAuth])
 
@@ -682,6 +702,7 @@ export default function App() {
       serverUrl: info.serverUrl,
       token: info.token,
       tokenFromUrl: info.tokenFromUrl,
+      unusedLinkServer: info.unusedLinkServer,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingsPanelOpen, isAuthenticated])
@@ -693,6 +714,16 @@ export default function App() {
     () => !!error && isAuthErrorMessage((error as Error).message ?? ''),
     [error]
   )
+
+  // When a load fails while the link names a server that was not used, the
+  // error card says which server was tried, so the failure is not read as the
+  // link's server failing.
+  const unusedLinkNote = useMemo(() => {
+    if (!error) return null
+    const info = getConnectionInfo()
+    if (!info.unusedLinkServer) return null
+    return { tried: info.serverUrl, named: info.unusedLinkServer }
+  }, [error])
 
   const { push: breadcrumbPush } = breadcrumbs
   const handleNodeSelect = useCallback((node: GraphNode | null) => {
@@ -1324,13 +1355,31 @@ export default function App() {
                       <>
                         <div className="text-danger text-lg mb-2">Connection Error</div>
                         <div className="text-ink-3 text-sm mb-4">{(error as Error).message}</div>
-                        <button
-                          onClick={() => refetch()}
-                          className="px-4 py-2 bg-accent text-void hover:bg-white rounded-lg transition-colors"
-                        >
-                          Retry
-                        </button>
+                        <div className="flex items-center justify-center gap-3">
+                          <button
+                            onClick={() => refetch()}
+                            className="px-4 py-2 bg-accent text-void hover:bg-white rounded-lg transition-colors"
+                          >
+                            Retry
+                          </button>
+                          {unusedLinkNote && (
+                            <button
+                              onClick={handleReenterCredentials}
+                              className="px-4 py-2 bg-white/10 hover:bg-white/20 text-ink-2 rounded-lg transition-colors"
+                            >
+                              Enter credentials
+                            </button>
+                          )}
+                        </div>
                       </>
+                    )}
+                    {unusedLinkNote && (
+                      <div className="mt-4 text-ink-3 text-xs break-words">
+                        Tried <span className="font-mono break-all">{unusedLinkNote.tried}</span>.
+                        This link names{' '}
+                        <span className="font-mono break-all">{unusedLinkNote.named}</span>, which
+                        was not used.
+                      </div>
                     )}
                   </div>
                 </div>
@@ -1647,6 +1696,7 @@ export default function App() {
           onSoundVolumeChange={sound.setMasterVolume}
           onResetAll={handleResetAllSettings}
           connection={connectionInfo}
+          revealConnection={revealConnection}
           onDisconnect={handleReenterCredentials}
         />
       </div>
