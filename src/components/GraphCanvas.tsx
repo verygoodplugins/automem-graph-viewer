@@ -2379,15 +2379,20 @@ function InstancedNodes({
       // sits at exactly 0 (the clamp below lands on it), and reading that 0 as
       // "missing" restarted it from full size on the next frame (issue #34).
       const currentScale = scalesRef.current[i] ?? 1;
-      if (Math.abs(targetScale - currentScale) > 0.01) resizing = true;
+      const arrived = Math.abs(targetScale - currentScale) <= 0.01;
+      if (!arrived) resizing = true;
+      // It ends exactly on the target: a hidden memory left at 1% of its size
+      // could still be clicked.
       // Factors are clamped to 1: in performance mode the first frame after an
       // idle stretch has a `delta` of whole seconds, and an unclamped lerp
       // would overshoot the target many times over for that frame.
-      const newScale = THREE.MathUtils.lerp(
-        currentScale,
-        targetScale,
-        Math.min(1, delta * 10),
-      );
+      const newScale = arrived
+        ? targetScale
+        : THREE.MathUtils.lerp(
+            currentScale,
+            targetScale,
+            Math.min(1, delta * 10),
+          );
       scalesRef.current[i] = newScale;
 
       // Deep dive z-offset: selected node pops toward camera, connected nodes follow slightly
