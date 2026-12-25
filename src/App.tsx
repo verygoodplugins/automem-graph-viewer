@@ -52,6 +52,7 @@ import type {
   DisplayConfig,
   ClusterConfig,
   RelationshipVisibility,
+  SimulationNode,
 } from './lib/types'
 import {
   DEFAULT_FORCE_CONFIG,
@@ -291,6 +292,10 @@ export default function App() {
   const resetViewRef = useRef<(() => void) | null>(null)
   const handleReheatReady = useCallback((fn: () => void) => { reheatRef.current = fn }, [])
   const handleResetViewReady = useCallback((fn: () => void) => { resetViewRef.current = fn }, [])
+  // The nodes as the layout moves them, in place, for the arrow keys. Also a ref:
+  // positions change on every layout tick and must not re-render App.
+  const layoutNodesRef = useRef<SimulationNode[]>([])
+  const handleLayoutNodesChange = useCallback((layoutNodes: SimulationNode[]) => { layoutNodesRef.current = layoutNodes }, [])
   const handleReheat = useCallback(() => reheatRef.current?.(), [])
   const handleResetView = useCallback(() => resetViewRef.current?.(), [])
 
@@ -958,7 +963,9 @@ export default function App() {
   }, [selectedNode, pathfinding.startPathSelection])
 
   const { shortcuts } = useKeyboardNavigation({
-    nodes: nodes as any,
+    nodes,
+    layoutNodesRef,
+    shownIds: timeTravel.isActive ? timeTravel.visibleNodes : null,
     selectedNode,
     onNodeSelect: handleNodeSelect,
     onReheat: handleReheat,
@@ -1476,6 +1483,7 @@ export default function App() {
                 searchTypeFilter={searchTypeFilter}
                 onReheatReady={handleReheatReady}
                 onResetViewReady={handleResetViewReady}
+                onLayoutNodesChange={handleLayoutNodesChange}
                 onNavigateForBookmarks={(fn) => { navigateForBookmarksRef.current = fn }}
                 pathNodeIds={pathfinding.pathNodeIds}
                 pathEdgeKeys={pathfinding.pathEdgeKeys}

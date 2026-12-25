@@ -1,9 +1,17 @@
-import { useEffect, useCallback, useRef } from 'react'
+import { useEffect, useCallback, useRef, type MutableRefObject } from 'react'
 import type { GraphNode, SimulationNode } from '../lib/types'
 import { hasCommandModifier, shortcutsBlocked } from '../lib/shortcuts'
 
 interface UseKeyboardNavigationOptions {
-  nodes: SimulationNode[]
+  /** Every memory in the graph, in the order `[` and `]` step through. */
+  nodes: GraphNode[]
+  /**
+   * The same memories where the layout has moved them, read at key press. For
+   * positions only: after an edit these copies can still hold the old text.
+   */
+  layoutNodesRef: MutableRefObject<SimulationNode[]>
+  /** Ids time travel shows, the only ones a key may land on. Null: all of them. */
+  shownIds: Set<string> | null
   selectedNode: GraphNode | null
   onNodeSelect: (node: GraphNode | null) => void
   onReheat?: () => void
@@ -32,6 +40,8 @@ interface KeyboardShortcuts {
  */
 export function useKeyboardNavigation({
   nodes,
+  layoutNodesRef,
+  shownIds,
   selectedNode,
   onNodeSelect,
   onReheat,
@@ -48,6 +58,11 @@ export function useKeyboardNavigation({
   const nodesRef = useRef(nodes)
   nodesRef.current = nodes
 
+  // Playback makes a new set every frame, so the key handler reads the latest.
+  const shownIdsRef = useRef(shownIds)
+  shownIdsRef.current = shownIds
+  const isShown = useCallback((node: GraphNode) => shownIdsRef.current?.has(node.id) ?? true, [])
+
   const selectedRef = useRef(selectedNode)
   selectedRef.current = selectedNode
 
@@ -55,14 +70,15 @@ export function useKeyboardNavigation({
   const findNodeInDirection = useCallback(
     (direction: 'up' | 'down' | 'left' | 'right' | 'forward' | 'backward') => {
       const current = selectedRef.current
-      const allNodes = nodesRef.current
 
-      if (!current || allNodes.length === 0) {
+      if (!current) {
         // If no selection, select first node
-        return allNodes[0] || null
+        return nodesRef.current.find(isShown) ?? null
       }
 
-      const currentNode = allNodes.find((n) => n.id === current.id)
+      // From the full list: the selected memory may itself be hidden.
+      const layoutNodes = layoutNodesRef.current
+      const currentNode = layoutNodes.find((n) => n.id === current.id)
       if (!currentNode) return null
 
       const cx = currentNode.x ?? 0
@@ -70,8 +86,8 @@ export function useKeyboardNavigation({
       const cz = currentNode.z ?? 0
 
       // Filter candidates based on direction
-      const candidates = allNodes.filter((n) => {
-        if (n.id === current.id) return false
+      const candidates = layoutNodes.filter((n) => {
+        if (n.id === current.id || !isShown(n)) return false
 
         const nx = n.x ?? 0
         const ny = n.y ?? 0
@@ -112,9 +128,9 @@ export function useKeyboardNavigation({
         }
       }
 
-      return nearest
+      return nodesRef.current.find((n) => n.id === nearest.id) ?? null
     },
-    []
+    [layoutNodesRef, isShown]
   )
 
   // Navigate to next/previous node in list order
@@ -122,22 +138,23 @@ export function useKeyboardNavigation({
     const allNodes = nodesRef.current
     const current = selectedRef.current
 
-    if (allNodes.length === 0) return null
-
     if (!current) {
-      return direction === 'next' ? allNodes[0] : allNodes[allNodes.length - 1]
+      const shown = allNodes.filter(isShown)
+      return shown[direction === 'next' ? 0 : shown.length - 1] ?? null
     }
 
+    // The index counts hidden memories too, so a selection that is hidden
+    // itself still steps to its neighbours instead of starting over.
     const currentIndex = allNodes.findIndex((n) => n.id === current.id)
-    if (currentIndex === -1) return allNodes[0]
+    if (currentIndex === -1) return allNodes.find(isShown) ?? null
 
-    const nextIndex =
-      direction === 'next'
-        ? (currentIndex + 1) % allNodes.length
-        : (currentIndex - 1 + allNodes.length) % allNodes.length
-
-    return allNodes[nextIndex]
-  }, [])
+    const step = direction === 'next' ? 1 : -1
+    for (let i = 1; i <= allNodes.length; i++) {
+      const node = allNodes[(currentIndex + i * step + allNodes.length) % allNodes.length]
+      if (isShown(node)) return node
+    }
+    return null
+  }, [isShown])
 
   // Keyboard event handler
   const handleKeyDown = useCallback(

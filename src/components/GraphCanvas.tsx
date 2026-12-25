@@ -190,6 +190,9 @@ interface GraphCanvasProps {
   searchTypeFilter?: Set<string>;
   onReheatReady?: (reheat: () => void) => void;
   onResetViewReady?: (resetView: () => void) => void;
+  // Hands the parent the simulated nodes, which carry the live x/y/z. Called
+  // when the array is replaced, not when the layout moves the nodes in it.
+  onLayoutNodesChange?: (nodes: SimulationNode[]) => void;
   // Expose an imperative camera-navigation handle to the parent (used by the
   // inspector navigate action, search-result clicks, and breadcrumb jumps).
   // The parent passes a node id (+ optional frame flag); GraphCanvas resolves the
@@ -239,6 +242,7 @@ export function GraphCanvas({
   searchTypeFilter,
   onReheatReady,
   onResetViewReady,
+  onLayoutNodesChange,
   onNavigateForBookmarks,
   pathNodeIds,
   pathEdgeKeys,
@@ -261,6 +265,13 @@ export function GraphCanvas({
   const [layoutNodesForMiniMap, setLayoutNodesForMiniMap] = useState<
     SimulationNode[]
   >([]);
+  const handleLayoutNodesChange = useCallback(
+    (layoutNodes: SimulationNode[]) => {
+      setLayoutNodesForMiniMap(layoutNodes);
+      onLayoutNodesChange?.(layoutNodes);
+    },
+    [onLayoutNodesChange],
+  );
   // Bimanual grab state for visual feedback
   const [bimanualActive, setBimanualActive] = useState(false);
   const navigateToRef = useRef<((x: number, y: number) => void) | null>(null);
@@ -379,7 +390,7 @@ export function GraphCanvas({
           onReheatReady={onReheatReady}
           onResetViewReady={onResetViewReady}
           onCameraStateChange={setCameraState}
-          onLayoutNodesChange={setLayoutNodesForMiniMap}
+          onLayoutNodesChange={handleLayoutNodesChange}
           onNavigateToReady={handleNavigateToReady}
           onNavigateToNodeReady={handleNavigateToNodeReady}
           pathNodeIds={pathNodeIds}
@@ -424,7 +435,6 @@ interface SceneProps extends Omit<
     z: number;
     zoom: number;
   }) => void;
-  onLayoutNodesChange?: (nodes: SimulationNode[]) => void;
   onNavigateToReady?: (fn: (x: number, y: number) => void) => void;
   onNavigateToNodeReady?: (
     fn: (nodeId: string, frame?: boolean) => void,
@@ -782,7 +792,7 @@ function Scene({
     }
   }, [onResetViewReady, resetView]);
 
-  // MiniMap: Send layout nodes when they change
+  // MiniMap and arrow keys: Send layout nodes when they change
   useEffect(() => {
     onLayoutNodesChange?.(layoutNodes);
   }, [layoutNodes, onLayoutNodesChange]);
@@ -1160,6 +1170,11 @@ function Scene({
     return layoutNodes.find((n) => n.id === selectedNode.id) ?? null;
   }, [selectedNode, layoutNodes]);
 
+  // Time travel hides a memory by drawing it at size 0. It can still be the
+  // selected one, but it gets no ring or label, and a hand cannot pick it.
+  const isShown = (id: string) =>
+    !timeTravelActive || (timeTravelVisibleNodes?.has(id) ?? true);
+
   // The selection and frontier rings sit around the node as it is drawn, so
   // they scale with it (see importanceSizeFactor).
   const selectedSizeFactor = selectedLayoutNode
@@ -1446,6 +1461,7 @@ function Scene({
     const ap = animPositions.current;
     for (let ni = 0; ni < layoutNodes.length; ni++) {
       const n = layoutNodes[ni];
+      if (!isShown(n.id)) continue;
       const px = ap.length > ni * 3 ? ap[ni * 3] : (n.x ?? 0);
       const py = ap.length > ni * 3 + 1 ? ap[ni * 3 + 1] : (n.y ?? 0);
       const pz = ap.length > ni * 3 + 2 ? ap[ni * 3 + 2] : (n.z ?? 0);
@@ -1611,7 +1627,7 @@ function Scene({
         />
 
         {/* Selection highlight - glowing ring around selected node */}
-        {selectedLayoutNode && (
+        {selectedLayoutNode && isShown(selectedLayoutNode.id) && (
           <SelectionHighlight
             node={selectedLayoutNode}
             innerRadius={
@@ -1627,7 +1643,7 @@ function Scene({
 
         {/* Expansion frontier — dashed "+N more" ring when the selected node
             still has unloaded neighbors (sits outside the selection ring). */}
-        {selectedLayoutNode && frontierCount > 0 && (
+        {selectedLayoutNode && isShown(selectedLayoutNode.id) && frontierCount > 0 && (
           <ExpansionFrontierRing
             node={selectedLayoutNode}
             count={frontierCount}
@@ -1642,7 +1658,11 @@ function Scene({
         {/* Pinch pre-select highlight - tightening ring for "pick the berry" selection */}
         {handPoints && (
           <PinchPreSelectHighlight
-            node={hoveredLayoutNode}
+            node={
+              hoveredLayoutNode && isShown(hoveredLayoutNode.id)
+                ? hoveredLayoutNode
+                : null
+            }
             pinchStrength={pinchStrength}
             importanceScale={importanceScale}
           />
@@ -1657,6 +1677,7 @@ function Scene({
             searchTerm={searchTerm}
             labelFadeDistance={displayConfig.labelFadeDistance}
             matchingIds={matchingIds}
+            isShown={isShown}
             animatedPositions={animPositions}
             nodeIdToIdx={nodeIdToIdx}
           />
@@ -2217,6 +2238,13 @@ function InstancedNodes({
   timeTravelActiveRef.current = timeTravelActive;
   timeTravelVisibleNodesRef.current = timeTravelVisibleNodes;
 
+  // Like the hover above: a timeline step alone touches no R3F prop either. This
+  // asks for the first frame; the frame loop below asks for the rest.
+  useEffect(
+    () => invalidate(),
+    [timeTravelActive, timeTravelVisibleNodes, invalidate],
+  );
+
   // Refs for tag filtering state (needed for useFrame closure)
   const hasTagFilterRef = useRef(hasTagFilter);
   const tagFilteredNodeIdsRef = useRef(tagFilteredNodeIds);
@@ -2320,10 +2348,11 @@ function InstancedNodes({
   const fireWhite = useMemo(() => new THREE.Color(1, 1, 1), []);
 
   // Update instance matrices and colors each frame
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     if (!meshRef.current) return;
 
     const mesh = meshRef.current;
+    let resizing = false;
     // One clock read and one idle check per frame: when nothing is firing the
     // per-node activity lookup below is skipped entirely.
     const frameNow = performance.now();
@@ -2391,14 +2420,20 @@ function InstancedNodes({
       // sits at exactly 0 (the clamp below lands on it), and reading that 0 as
       // "missing" restarted it from full size on the next frame (issue #34).
       const currentScale = scalesRef.current[i] ?? 1;
+      const arrived = Math.abs(targetScale - currentScale) <= 0.01;
+      if (!arrived) resizing = true;
+      // It ends exactly on the target: a hidden memory left at 1% of its size
+      // could still be clicked.
       // Factors are clamped to 1: in performance mode the first frame after an
       // idle stretch has a `delta` of whole seconds, and an unclamped lerp
       // would overshoot the target many times over for that frame.
-      const newScale = THREE.MathUtils.lerp(
-        currentScale,
-        targetScale,
-        Math.min(1, delta * 10),
-      );
+      const newScale = arrived
+        ? targetScale
+        : THREE.MathUtils.lerp(
+            currentScale,
+            targetScale,
+            Math.min(1, delta * 10),
+          );
       scalesRef.current[i] = newScale;
 
       // Deep dive z-offset: selected node pops toward camera, connected nodes follow slightly
@@ -2578,6 +2613,9 @@ function InstancedNodes({
     // so drop it or those that drift outside go dead. The next pick rebuilds it.
     mesh.boundingSphere = null;
     drawnMeshRef.current = mesh;
+    // Performance mode draws on demand: without this, dragging the timeline left
+    // the last memories it hid stuck partway, still visible and clickable.
+    if (resizing) state.invalidate();
   });
 
   // Don't render the mesh with zero instances. Doing so makes the material's
@@ -2610,6 +2648,7 @@ interface LODLabelsProps {
   hoveredNode: GraphNode | null;
   searchTerm: string;
   matchingIds: Set<string>;
+  isShown: (id: string) => boolean;
   labelFadeDistance?: number;
   animatedPositions: React.MutableRefObject<Float32Array>;
   nodeIdToIdx: Map<string, number>;
@@ -2621,6 +2660,7 @@ function LODLabels({
   hoveredNode,
   searchTerm,
   matchingIds,
+  isShown,
   labelFadeDistance = LABEL_DISTANCE_THRESHOLD,
   animatedPositions,
   nodeIdToIdx,
@@ -2638,6 +2678,8 @@ function LODLabels({
     const nearbyNodes: { node: SimulationNode; distance: number }[] = [];
 
     nodes.forEach((node, i) => {
+      if (!isShown(node.id)) return;
+
       const isSelected = selectedNode?.id === node.id;
       const isHovered = hoveredNode?.id === node.id;
       const isSearchMatch = !!searchTerm && matchingIds.has(node.id);
