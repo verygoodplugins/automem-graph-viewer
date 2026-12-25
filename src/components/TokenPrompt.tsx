@@ -1,13 +1,14 @@
 import { useState, FormEvent } from 'react'
 import { KeyRound, ArrowRight, AlertCircle, Server } from 'lucide-react'
 import { checkHealth, setServerConfig } from '../api/client'
+import { HOSTED_SERVER_URL, describeConnectError, getDefaultServerUrl } from '../lib/serverUrl'
 
 interface TokenPromptProps {
   onSubmit: (token: string) => void
 }
 
 export function TokenPrompt({ onSubmit }: TokenPromptProps) {
-  const [serverUrl, setServerUrl] = useState('https://automem.up.railway.app')
+  const [serverUrl, setServerUrl] = useState(getDefaultServerUrl)
   const [token, setToken] = useState('')
   const [isValidating, setIsValidating] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -27,7 +28,7 @@ export function TokenPrompt({ onSubmit }: TokenPromptProps) {
       setServerConfig(serverUrl, token)
       onSubmit(token)
     } catch (err) {
-      setError((err as Error).message || 'Connection failed')
+      setError(describeConnectError(err, serverUrl))
     } finally {
       setIsValidating(false)
     }
@@ -64,7 +65,7 @@ export function TokenPrompt({ onSubmit }: TokenPromptProps) {
                 type="url"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                placeholder="https://automem.up.railway.app"
+                placeholder={HOSTED_SERVER_URL}
                 className="w-full pl-10 pr-4 py-3 bg-black/30 border border-white/10 rounded-lg focus:border-accent focus:ring-1 focus:ring-accent outline-none transition-colors text-ink placeholder-ink-3"
               />
             </div>
