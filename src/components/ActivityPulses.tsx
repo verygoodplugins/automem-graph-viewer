@@ -3,9 +3,8 @@
  *
  * Each pulse is a bright head with a short fading tail that runs ONE way along
  * an edge's arc (the same curve BatchedEdges draws) and lands on its target,
- * which the bus then lights. Unlike the ambient EdgeParticles, nothing here
- * moves unless something actually happened: a click's hop ripple, a found
- * path, or a live event from the store.
+ * which the bus then lights. Nothing here moves unless something actually
+ * happened: a click's hop ripple, a found path, or a live event from the store.
  *
  * One pooled THREE.Points draw call; positions are recomputed per frame from
  * the animated node positions so pulses stay glued to edges while the layout

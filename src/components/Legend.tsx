@@ -10,9 +10,7 @@ import { TYPE_COLORS } from '@/lib/palette'
  *   size        importance
  *   brightness  importance (resting) — nothing else
  *   flash       activity, right now (stored, linked, updated, or a hop ripple)
- *   bright pulse  the direction something travelled along a link. (The small
- *               faint dots that drift along links on a small graph are the
- *               older ambient EdgeParticles, not activity: issue #33.)
+ *   bright pulse  the direction something travelled along a link
  *   dim         outside the current search, filter or selection
  *
  * If GraphCanvas ever spends brightness on something else, this legend is
