@@ -695,9 +695,8 @@ export function useLiveActivity({
     [armItemFlush],
   )
 
-  /** What the last recall(s) set flashing, and when the next one may start. */
+  /** What the last recall(s) set flashing. */
   const recallPlayingRef = useRef<string[]>([])
-  const recallFreeAtRef = useRef(0)
 
   /**
    * Flash the results of a recall that are drawn, in the order returned. All
@@ -714,7 +713,9 @@ export function useLiveActivity({
     const ids = recallResultIds(event)?.filter((id) => drawn.has(id)) ?? []
     if (ids.length === 0) return
     const now = performance.now()
-    const wait = Math.max(0, recallFreeAtRef.current - now)
+    // Its dim comes up while the last one is still held, so the scene does not
+    // brighten in between.
+    const wait = Math.max(0, activity.heldUntil(LIVE_RECALL_GROUP) - BACKDROP_IN_MS - now)
     if (wait > RECALL_MAX_WAIT_MS) return
     const lit = ids.map((id, i) => ({
       id,
@@ -726,16 +727,12 @@ export function useLiveActivity({
     // The wait is capped, so only the last few can still be playing or waiting.
     recallPlayingRef.current =
       wait > 0 ? [...recallPlayingRef.current.slice(-MAX_RECALL_IDS * 2), ...ids] : ids
-    // The next one's dim comes up while this one is still held, so the scene
-    // does not brighten in between.
-    recallFreeAtRef.current = now + wait + holdMs - BACKDROP_IN_MS
   }, [])
 
   /** Drop what a recall has staged. Lit memories fade as usual unless `cut` names them. */
   const stopRecallFlash = useCallback((cut?: (id: string) => boolean) => {
     activity.cancelGroup(LIVE_RECALL_GROUP, cut)
     recallPlayingRef.current = cut ? recallPlayingRef.current.filter((id) => !cut(id)) : []
-    recallFreeAtRef.current = 0
   }, [])
 
   // The user took up something else, or a filter took a flashing result out of
@@ -818,16 +815,8 @@ export function useLiveActivity({
   // keeps playing.
   useEffect(() => {
     if (!paused) return
-    const since = performance.now()
     LIVE_GROUPS.forEach((group) => activity.holdGroup(group))
-    return () => {
-      LIVE_GROUPS.forEach((group) => activity.releaseGroup(group))
-      // The rest of a stopped recall flash now plays this much later, and the
-      // next recall still waits for it.
-      if (recallFreeAtRef.current > since) {
-        recallFreeAtRef.current += performance.now() - since
-      }
-    }
+    return () => LIVE_GROUPS.forEach((group) => activity.releaseGroup(group))
   }, [paused])
 
   // Resume: run what came due while paused, then replay what was held, in

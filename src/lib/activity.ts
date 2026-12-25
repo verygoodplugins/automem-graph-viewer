@@ -68,6 +68,8 @@ interface NodeFire {
   at: number
   intensity: number
   group?: string
+  /** When a newer backdrop of its group takes over (see `Backdrop.handover`). */
+  handover?: number
 }
 
 export interface EdgePulse {
@@ -120,6 +122,12 @@ export interface Backdrop {
   until: number
   group?: string
   /**
+   * When the next backdrop of the group comes up. This one's memories go out as
+   * it does, and stay out whatever becomes of it: two sets lit at once would not
+   * show which memories belong together.
+   */
+  handover?: number
+  /**
    * Cancelled: eases out from the level it had. On the REAL clock, because the
    * group's may be stopped by a pause, and the scene must not stay dark. `lit`
    * is the group's time then, so a memory halfway to lit fades from there.
@@ -138,6 +146,10 @@ const smooth = (x: number) => {
   const c = clamp01(x)
   return c * c * (3 - 2 * c)
 }
+
+/** What is left at `t` of a light that hands over to a newer backdrop. */
+const beforeHandover = (handover: number | undefined, t: number) =>
+  handover === undefined ? 1 : 1 - smooth((t - handover) / BACKDROP_IN_MS)
 
 type Listener = () => void
 
@@ -218,13 +230,16 @@ class ActivityBus {
     }
     this.fires.forEach((list) => {
       for (const f of list) {
-        if (f.group === group) f.at += shift
+        if (f.group !== group) continue
+        f.at += shift
+        if (f.handover !== undefined) f.handover += shift
       }
     })
     for (const b of this.backdrops) {
       if (b.group !== group || b.released) continue
       b.at += shift
       b.until += shift
+      if (b.handover !== undefined) b.handover += shift
       b.litAt = new Map(Array.from(b.litAt, ([id, at]) => [id, at + shift]))
     }
     this.notify()
@@ -286,12 +301,23 @@ class ActivityBus {
 
   /**
    * Put everything but `lit` in the background for `holdMs`. Each memory comes
-   * with its own delay, so they can light one after another.
+   * with its own delay, so they can light one after another. What the group lit
+   * before hands over to it, flashes included. Open it before firing its own.
    */
   openBackdrop(lit: readonly { id: string; delayMs: number }[], opts: BackdropOptions): void {
     if (lit.length === 0) return // nothing to see: the scene stays as it is
     const start = this.timeFor(opts.group, performance.now())
     const at = start + (opts.delayMs ?? 0)
+    if (opts.group !== undefined) {
+      for (const b of this.backdrops) {
+        if (b.group === opts.group) b.handover ??= at
+      }
+      this.fires.forEach((list) => {
+        for (const f of list) {
+          if (f.group === opts.group) f.handover ??= at
+        }
+      })
+    }
     this.backdrops.push({
       litAt: new Map(lit.map(({ id, delayMs }) => [id, start + delayMs])),
       at,
@@ -299,6 +325,15 @@ class ActivityBus {
       group: opts.group,
     })
     this.notify()
+  }
+
+  /** When the last backdrop of `group` stops holding, on its clock. 0 if none is. */
+  heldUntil(group: string): number {
+    let last = 0
+    for (const b of this.backdrops) {
+      if (b.group === group && !b.released) last = Math.max(last, b.until)
+    }
+    return last
   }
 
   /** How far up a backdrop is, 0..1. */
@@ -339,19 +374,16 @@ class ActivityBus {
     return most
   }
 
-  /**
-   * The same, for one backdrop. Its light goes as a newer one comes up: two sets
-   * lit at once would not show which memories belong together.
-   */
+  /** The same, for one backdrop. */
   litIn(b: Backdrop, id: string, now: number): number {
     const litAt = b.litAt.get(id)
     if (litAt === undefined) return 0
     const t = b.released ? b.released.lit : this.timeFor(b.group, now)
-    let level = this.backdropLevel(b, now) * clamp01((t - litAt) / LIT_RISE_MS)
-    for (let i = this.backdrops.indexOf(b) + 1; i < this.backdrops.length && level > 0; i++) {
-      level *= 1 - this.backdropLevel(this.backdrops[i], now)
-    }
-    return level
+    return (
+      this.backdropLevel(b, now) *
+      clamp01((t - litAt) / LIT_RISE_MS) *
+      beforeHandover(b.handover, t)
+    )
   }
 
   /**
@@ -364,12 +396,13 @@ class ActivityBus {
     let level = 0
     let expired = 0
     for (let i = 0; i < list.length; i++) {
-      const elapsed = this.timeFor(list[i].group, now) - list[i].at
+      const t = this.timeFor(list[i].group, now)
+      const elapsed = t - list[i].at
       if (elapsed > FIRE_LIFETIME_MS) {
         expired++
         continue
       }
-      level += list[i].intensity * fireEnvelope(elapsed)
+      level += list[i].intensity * fireEnvelope(elapsed) * beforeHandover(list[i].handover, t)
     }
     if (expired > 0) this.pruneList(id, list, now)
     return level > MAX_LEVEL ? MAX_LEVEL : level
