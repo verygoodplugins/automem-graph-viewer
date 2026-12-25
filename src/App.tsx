@@ -135,6 +135,13 @@ const CLUSTER_MODE_LABELS: Record<string, string> = {
 }
 
 const EMPTY_NODES: GraphNode[] = []
+
+// The rank-order flash of a search's results (see the effect in App).
+const RECALL_GROUP = 'recall'
+/** How many of the best results flash. More than this reads as one burst, not an order. */
+const RECALL_FLASH_MAX = 12
+/** Gap between one result's flash and the next. */
+const RECALL_STEP_MS = 90
 const EMPTY_EDGES: import('./lib/types').GraphEdge[] = []
 
 export default function App() {
@@ -394,6 +401,13 @@ export default function App() {
   // what makes search find memories that aren't in the loaded snapshot — the fix
   // for "search only sees ~2k of ~120k". Disabled until the term is non-empty.
   const recall = useRecall(searchTerm, data?.meta?.type_colors)
+  // Only the answer to the term on screen counts. While a new term is loading
+  // there is none, so an old result set never lights the scene, fills the list
+  // or explains a memory for a search it does not belong to.
+  const recallTerm = searchTerm.trim()
+  const recallData = recallTerm && recall.data?.term === recallTerm ? recall.data : undefined
+  const recallExplain = recallData?.explain
+  const searchPending = !!recallTerm && !recallData && recall.isLoading
 
   // Search type refinement (the pills in the results sidebar). Owned here so
   // the graph spotlight can follow it: narrowing the list narrows the scene.
@@ -1042,10 +1056,10 @@ export default function App() {
   }, [isAuthenticated, handleBreadcrumbBack, handleBreadcrumbForward])
 
   // --- Live pulse ---------------------------------------------------------
-  // Three things drive the activity bus (lib/activity): the server's event
-  // stream (LiveActivityPanel), a hop ripple when a memory is selected, and a
-  // pulse down a found path. GraphCanvas only reads the bus; nothing here
-  // re-renders the scene.
+  // Four things drive the activity bus (lib/activity): the server's event
+  // stream (LiveActivityPanel), a hop ripple when a memory is selected, a
+  // pulse down a found path, and a flash of a search's results in rank order.
+  // GraphCanvas only reads the bus; nothing here re-renders the scene.
 
   // A ticker row may only select a memory that is actually drawn: in view,
   // and not hidden by time travel.
@@ -1132,6 +1146,74 @@ export default function App() {
     }
     pulsePath(pathKey.split('\n'))
   }, [pathKey])
+
+  // Search results in the scene. `drawn` is every result that is on screen:
+  // loaded, inside the timeline window and passing the tag filter. `lit` is
+  // `drawn` narrowed by the list's type pills, using the type each list row
+  // shows, so the list and the scene always narrow the same way. Null while
+  // there is no answer (loading or failed): the scene then falls back to
+  // loaded memories whose text contains the term.
+  const tagVisible = tagCloud.hasActiveFilter ? tagCloud.filteredNodeIds : null
+  // Loaded, whether or not the max-importance filter draws it.
+  const loadedIds = useMemo(
+    () => (nodes === rawNodes ? visibleNodeIds : new Set(rawNodes.map((n) => n.id))),
+    [nodes, rawNodes, visibleNodeIds],
+  )
+  const searchScene = useMemo(() => {
+    if (!recallData) return null
+    const typeGate = searchTypeFilter.size > 0 ? searchTypeFilter : null
+    const typeById = typeGate ? new Map(recallData.results.map((r) => [r.id, r.type])) : null
+    const drawn: string[] = []
+    const lit = new Set<string>()
+    let hidden = 0
+    for (const id of recallData.explain.order) {
+      if (!loadedIds.has(id)) continue
+      if (
+        !visibleNodeIds.has(id) ||
+        !tickerSelectableIds.has(id) ||
+        (tagVisible && !tagVisible.has(id))
+      ) {
+        hidden++
+        continue
+      }
+      drawn.push(id)
+      if (!typeGate || typeGate.has(typeById?.get(id) ?? '')) lit.add(id)
+    }
+    return { drawn, lit, hidden, total: recallData.explain.order.length }
+  }, [recallData, searchTypeFilter, loadedIds, visibleNodeIds, tickerSelectableIds, tagVisible])
+  // Nothing to light, yet the scene stays dimmed: a search is loading, or the
+  // type pills leave none of the drawn results. Without this the scene would
+  // return to full brightness, as if every memory matched.
+  const searchDimHold =
+    searchPending || (!!searchScene && searchScene.drawn.length > 0 && searchScene.lit.size === 0)
+
+  // When a search's results arrive, the best few that are drawn flash once in
+  // the server's order. It shows where the top answers sit. All flash equally
+  // (brightness is not rank), no dots travel (nothing moved along a link), and
+  // it plays once per search: not on a refetch, a type pill or a loaded result.
+  const flashTerm = recallData ? recallTerm : ''
+  const flashScope = useRef({ drawn: searchScene?.drawn, selectedId })
+  flashScope.current = { drawn: searchScene?.drawn, selectedId }
+  const [flashCount, setFlashCount] = useState(0)
+  useEffect(() => {
+    activity.cancelGroup(RECALL_GROUP)
+    setFlashCount(0)
+    const { drawn, selectedId: selected } = flashScope.current
+    // Reduced motion: the steady spotlight already marks the results.
+    if (!flashTerm || !drawn || selected || activity.reducedMotion) return
+    const top = drawn.slice(0, RECALL_FLASH_MAX)
+    if (top.length === 0) return
+    top.forEach((id, i) => activity.fireNode(id, { delayMs: i * RECALL_STEP_MS, group: RECALL_GROUP }))
+    setFlashCount(top.length)
+    const timer = window.setTimeout(() => setFlashCount(0), top.length * RECALL_STEP_MS + 2500)
+    return () => window.clearTimeout(timer)
+  }, [flashTerm])
+  // Selecting a memory hands the scene to the hop ripple.
+  useEffect(() => {
+    if (!selectedId) return
+    activity.cancelGroup(RECALL_GROUP)
+    setFlashCount(0)
+  }, [selectedId])
 
   if (!isAuthenticated) {
     return <TokenPrompt onSubmit={setToken} />
@@ -1468,6 +1550,8 @@ export default function App() {
                 selectedNode={selectedNode}
                 hoveredNode={hoveredNode}
                 searchTerm={searchTerm}
+                searchSpotlightIds={searchScene?.lit ?? null}
+                searchDimHold={searchDimHold}
                 onNodeSelect={handleNodeSelect}
                 onNodeHover={handleNodeHover}
                 gestureControlEnabled={gestureControlEnabled}
@@ -1530,6 +1614,38 @@ export default function App() {
                       hop {i + 1}: <span className="text-ink-2">{count.toLocaleString()}</span>
                     </span>
                   ))}
+                </div>
+              )}
+
+              {/* Search caption: how much of the result set the scene shows */}
+              {searchScene && !selectedNode && searchScene.total > 0 && (
+                <div
+                  className="glass rounded-pill shadow-elev-2 px-3 h-8 flex items-center gap-2 text-xs whitespace-nowrap"
+                  title="The search results that are loaded and drawn are lit. When results arrive, the best few of those flash once in the order the server ranked them. The order is the ranking, not a path: nothing travelled between them."
+                  role="status"
+                >
+                  <span className="text-ink tabular-nums">
+                    {searchScene.drawn.length.toLocaleString()} of {searchScene.total.toLocaleString()}{' '}
+                    results in the graph
+                  </span>
+                  {searchScene.drawn.length === 0 && searchScene.hidden === 0 && (
+                    <span className="text-ink-3">click one to load it</span>
+                  )}
+                  {searchScene.hidden > 0 && (
+                    <span className="text-ink-3 tabular-nums">
+                      {searchScene.hidden.toLocaleString()} hidden by filters
+                    </span>
+                  )}
+                  {searchScene.lit.size < searchScene.drawn.length && (
+                    <span className="text-ink-3 tabular-nums">
+                      {searchScene.lit.size.toLocaleString()} of the chosen type
+                    </span>
+                  )}
+                  {flashCount > 0 && (
+                    <span className="text-ink-3 tabular-nums">
+                      best {flashCount} in view flash in rank order
+                    </span>
+                  )}
                 </div>
               )}
               </div>
@@ -1651,9 +1767,10 @@ export default function App() {
             {!selectedNode && searchTerm.trim() ? (
               <SearchResultsList
                 nodes={nodes}
-                results={recall.data?.results ?? EMPTY_NODES}
-                count={recall.data?.count}
-                capped={recall.data?.capped}
+                results={recallData?.results ?? EMPTY_NODES}
+                count={recallData?.count}
+                capped={recallData?.capped}
+                explain={recallExplain}
                 isLoading={recall.isLoading}
                 isError={recall.isError}
                 loadingId={loadingResultId}
@@ -1681,6 +1798,8 @@ export default function App() {
                 relationshipVisibility={relationshipVisibility}
                 onExpand={graph.expand}
                 existingNodeIds={visibleNodeIds}
+                recallExplain={recallExplain}
+                recallTerm={recallTerm}
               />
             )}
           </Panel>

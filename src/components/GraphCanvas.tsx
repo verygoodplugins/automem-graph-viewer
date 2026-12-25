@@ -188,6 +188,15 @@ interface GraphCanvasProps {
   // Type refinement from the search sidebar's pills — the graph spotlight
   // follows it so narrowing the list narrows the scene too.
   searchTypeFilter?: Set<string>;
+  // The search results to light, once the server has answered: already
+  // narrowed by the parent to what is drawn and to the list's type pills.
+  // Null while there is no answer (loading or failed); the spotlight then
+  // falls back to loaded memories whose text contains the term.
+  searchSpotlightIds?: Set<string> | null;
+  // Keep the scene dimmed although nothing is lit: a search is loading (so the
+  // scene does not blink bright between one term's results and the next), or
+  // the list's type pills leave none of the drawn results.
+  searchDimHold?: boolean;
   onReheatReady?: (reheat: () => void) => void;
   onResetViewReady?: (resetView: () => void) => void;
   // Hands the parent the simulated nodes, which carry the live x/y/z. Called
@@ -240,6 +249,8 @@ export function GraphCanvas({
   importanceScale,
   frontierCount = 0,
   searchTypeFilter,
+  searchSpotlightIds,
+  searchDimHold,
   onReheatReady,
   onResetViewReady,
   onLayoutNodesChange,
@@ -387,6 +398,8 @@ export function GraphCanvas({
           importanceScale={importanceScale}
           frontierCount={frontierCount}
           searchTypeFilter={searchTypeFilter}
+          searchSpotlightIds={searchSpotlightIds}
+          searchDimHold={searchDimHold}
           onReheatReady={onReheatReady}
           onResetViewReady={onResetViewReady}
           onCameraStateChange={setCameraState}
@@ -476,6 +489,8 @@ function Scene({
   importanceScale,
   frontierCount = 0,
   searchTypeFilter,
+  searchSpotlightIds,
+  searchDimHold = false,
   onReheatReady,
   onResetViewReady,
   onCameraStateChange,
@@ -1131,11 +1146,15 @@ function Scene({
     [layoutNodes],
   );
 
-  // Filter nodes based on search (trimmed, so the graph spotlight, the sidebar
-  // results list, and the count badge all resolve to the exact same match set).
+  // The search spotlight. Once the server has answered it is exactly its
+  // results (a match by meaning need not contain the words, and a memory that
+  // merely contains them is not a result). Until then, and if the search
+  // fails, it is the loaded memories whose text contains the term, narrowed
+  // by the list's type pills.
   const searchLower = searchTerm.trim().toLowerCase();
   const matchingIds = useMemo(() => {
     if (!searchLower) return new Set<string>();
+    if (searchSpotlightIds) return searchSpotlightIds;
     const typeGate = searchTypeFilter && searchTypeFilter.size > 0 ? searchTypeFilter : null;
     return new Set(
       layoutNodes
@@ -1144,12 +1163,19 @@ function Scene({
         )
         .map((n) => n.id),
     );
-  }, [layoutNodes, searchLower, searchTypeFilter]);
+  }, [layoutNodes, searchLower, searchTypeFilter, searchSpotlightIds]);
 
   // Spotlight is active only in the "results view": a search is running, it has
   // matches, and NO node is selected. When a node is selected we hand the scene
   // over to selection-focus dimming instead (one clean switch, no double-dim).
-  const spotlightActive = !selectedNode && matchingIds.size > 0;
+  // `searchDimHold` keeps the dim with nothing to light (see the prop).
+  const spotlightActive =
+    !selectedNode && (matchingIds.size > 0 || (searchDimHold && !!searchLower));
+
+  // Performance mode renders on demand, and the spotlight is read inside the
+  // frame loop: nothing else would redraw the scene when it changes.
+  const invalidate = useThree((state) => state.invalidate);
+  useEffect(() => invalidate(), [matchingIds, spotlightActive, invalidate]);
 
   // Get node IDs connected by a shown link when a node is selected
   const connectedIds = useMemo(() => {
@@ -1586,6 +1612,7 @@ function Scene({
           hasTagFilter={hasTagFilter}
           searchTerm={searchTerm}
           searchMatchingIds={matchingIds}
+          spotlightActive={spotlightActive}
         />
 
         {/* Activity pulses — travelling dots for ripples, paths and live events */}
@@ -1719,6 +1746,9 @@ interface BatchedEdgesProps {
   hasTagFilter?: boolean;
   searchTerm?: string;
   searchMatchingIds?: Set<string>;
+  // The search spotlight owns the scene (results view). Off while a memory is
+  // selected: the selection's own dimming must not be applied on top of it.
+  spotlightActive?: boolean;
 }
 
 function BatchedEdges({
@@ -1737,6 +1767,7 @@ function BatchedEdges({
   hasTagFilter = false,
   searchTerm,
   searchMatchingIds,
+  spotlightActive = false,
 }: BatchedEdgesProps) {
   const lineRef = useRef<THREE.LineSegments>(null);
 
@@ -1817,6 +1848,7 @@ function BatchedEdges({
       const focusOpacity = Math.min(sourceFocus, targetFocus);
 
       const isSearchRelevant =
+        spotlightActive &&
         searchTerm &&
         searchMatchingIds &&
         searchMatchingIds.has(edge.source) &&
@@ -1827,8 +1859,7 @@ function BatchedEdges({
       const strength = typeof edge.strength === "number" ? edge.strength : 0.5;
       const strengthBoost = 0.45 + 0.9 * Math.max(0, Math.min(1, strength));
 
-      const spotlightOn =
-        !!searchTerm && !!searchMatchingIds && searchMatchingIds.size > 0;
+      const spotlightOn = spotlightActive && !!searchTerm;
 
       let alpha = style.opacity * linkOpacity * focusOpacity * strengthBoost;
       if (isInPath) {
@@ -1876,6 +1907,7 @@ function BatchedEdges({
     hasTagFilter,
     searchTerm,
     searchMatchingIds,
+    spotlightActive,
   ]);
 
   // Set up geometry once with max-sized buffers, use setDrawRange for visibility
@@ -2466,7 +2498,9 @@ function InstancedNodes({
 
       // Apply pulsing for search matches and path nodes
       let finalScale = newScale;
-      if (isSearchMatch) {
+      // Results view only: once a memory is selected the scene is its own, and
+      // a hundred results breathing around it would drown the hop ripple.
+      if (isSearchMatch && spotlightActive && !reducedMotion) {
         const pulse = 1 + Math.sin(performance.now() * 0.004) * 0.15;
         finalScale *= pulse;
       }
@@ -2591,7 +2625,7 @@ function InstancedNodes({
       // stay visible markers instead of sinking into the selection-focus dim.
       // Applied AFTER focusOpacity so the depth-dim can't swallow them.
       if (isOffFocusMatch) {
-        tempColor.lerp(accentColor, 0.4);
+        tempColor.lerp(accentColor, 0.25);
       }
       // Arrival glow rides on top of everything — a just-merged node must read
       // as new even under selection-focus dimming.

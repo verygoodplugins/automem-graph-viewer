@@ -4,9 +4,11 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useGraphNeighbors } from '@/hooks/useGraphData'
 import { updateMemory, deleteMemory } from '@/api/client'
 import { RelationshipBadge, type Direction } from '@/components/RelationshipBadge'
+import { RecallBreakdown } from '@/components/RecallBreakdown'
 import { getEdgeStyle, CATEGORY_COLORS, type EdgeStyle } from '@/lib/edgeStyles'
 import type { ExpandPayload } from '@/hooks/useExpandableGraph'
 import type { GraphNode, RelationType, RelationshipVisibility } from '@/lib/types'
+import type { RecallExplain } from '@/lib/recallExplain'
 
 interface InspectorProps {
   node: GraphNode | null
@@ -23,6 +25,10 @@ interface InspectorProps {
   existingNodeIds?: Set<string>
   /** When set (a search is active), show a "← Back to results" link in the header. */
   onBackToResults?: () => void
+  /** The active search's explanation. A node in it gets a "Why it was recalled" section. */
+  recallExplain?: RecallExplain | null
+  /** The term that explanation answers. */
+  recallTerm?: string
 }
 
 const CATEGORY_LABELS: Record<EdgeStyle['category'], string> = {
@@ -48,6 +54,8 @@ export function Inspector({
   onExpand,
   existingNodeIds,
   onBackToResults,
+  recallExplain,
+  recallTerm = '',
 }: InspectorProps) {
   const [isEditing, setIsEditing] = useState(false)
   const [editedImportance, setEditedImportance] = useState(0)
@@ -293,6 +301,14 @@ export function Inspector({
             {node.content}
           </p>
         </div>
+
+        {recallExplain?.byId[node.id] && (
+          <RecallBreakdown
+            explanation={recallExplain.byId[node.id]}
+            explain={recallExplain}
+            term={recallTerm}
+          />
+        )}
 
         {/* Tags — clickable */}
         {node.tags.length > 0 && (

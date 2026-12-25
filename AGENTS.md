@@ -46,7 +46,7 @@ Design rationale lives in `docs/superpowers/specs/`.
 **Activity and the glow grammar:**
 Light means *important or active*, nothing else. Resting brightness and size are a function of importance only, measured against the loaded overview's own range (`relativeImportance` in `lib/importanceScale.ts`, then `restingBrightness` in `GraphCanvas.tsx`): a real store's overview is its top slice, so the raw 0..1 value is nearly flat. The reducer records that range at `reset` (`overviewImportance`) and `App` cuts its top at the max-importance filter; nothing else may change it, so exploring never rescales the scene. Anything brighter is either a transient flash from the activity bus or an interaction highlight that lasts as long as the interaction (hover, selection, path, search spotlight, arrival). Do not spend brightness on anything else (recency, hue, decoration) without also changing `Legend.tsx`, which is the written form of that rule.
 - `src/lib/activity.ts` is a module singleton holding node fires (fast attack, slow decay) and one-way edge pulses. Event sources write to it; the render loop reads it once per frame. Nothing about an individual event goes through React state.
-- Three sources drive it: the click ripple and the found-path pulse (both in `App.tsx`), and the live stream (`useLiveActivity`).
+- Four sources drive it: the click ripple, the found-path pulse and the flash of your own search's best results (all in `App.tsx`), and the live stream (`useLiveActivity`).
 - `ActivityPulses` draws the travelling dots and samples the same curve as `BatchedEdges` through `lib/edgeArc.ts`. Change the edge curve in that one place.
 - A dot is only drawn along an edge that is drawn. `Scene` builds `drawnPairs` with the same visibility rules `BatchedEdges` uses (relationship toggle, time travel, tag filter). The toggle rule is one function, `isRelationVisible` in `lib/edgeStyles.ts`. Time travel and the tag filter are still written out in `BatchedEdges`, `drawnPairs` and the ripple in `App.tsx`: change those together.
 - The ripple, the selection highlight (`focusStates`, `connectedIds`) and Find Path also follow only the types that are shown, through the same `isRelationVisible`. Lighting by shared entity tags is not about links, so the toggles do not touch it. The layout and semantic clustering get the unfiltered edges, so a toggle does not move the scene.
@@ -54,7 +54,8 @@ Light means *important or active*, nothing else. Resting brightness and size are
 - The stream is owned by `LiveActivityPanel`, not `App`: ticker state changes several times a second on a busy store and must not re-render the canvas tree. The connection stays open across overview reloads; scene changes wait until the reducer holds the new graph.
 - Pause freezes the ticker and the scene. Events are held, and live animation already on screen stops in place: everything the stream fires carries `LIVE_GROUP`, and the bus holds that group's clock until resume. A ripple or path pulse started meanwhile still plays. The layout and a node's 1.5 s grow-in are not frozen. Read a fire's or pulse's time through `activity.timeFor`, never straight off `performance.now()`.
 - Memory text in the ticker is masked by default and the reveal is session-only (never persisted).
-- `memory.recall` events carry no result ids, so a recall appears in the ticker only. The hop ripple is graph reachability, not a picture of how recall works; keep its caption honest.
+- `memory.recall` stream events carry no result ids, so someone else's recall appears in the ticker only. The hop ripple is graph reachability, not a picture of how recall works; keep its caption honest.
+- Your own search is different: its `/recall` response names its results. The search spotlight is exactly those that are drawn (loaded text matches stand in only while the search is loading or has failed), and the best few flash once in rank order, all equally bright, with no dots between them. `lib/recallExplain.ts` turns the same response into the "why recalled" breakdown. The server does not send its score weights, so that module works them out from the scores and draws nothing it cannot reproduce. Reuse the search's response; never call `/recall` again to explain a result (every call marks its results as accessed).
 
 **Key component / hook roles:**
 - `App.tsx` — root state owner (~1k lines); all filter/force/display config and the gesture toggle live here and pass down
@@ -64,6 +65,7 @@ Light means *important or active*, nothing else. Resting brightness and size are
 - `useLiveActivity` — subscribes to `/stream`, turns events into ticker rows, appends new memories/links, and fires the activity bus
 - `LiveActivityPanel` — mounts `useLiveActivity` and the ticker; owns pause / reveal / collapse state
 - `ActivityTicker` / `Legend` — the live activity overlay (top-left) and the glow-grammar key (top-right)
+- `SearchResultsList` / `RecallBreakdown` — search results with a score bar per row, and the inspector's "Why it was recalled" section
 - `useForceLayout` — wraps d3-force-3d; mutates node x/y/z in place; `reheat()` restarts the sim
 - `usePositionInterpolation` — index-keyed Float32 position buffers; the reason index stability matters
 - `Inspector` — right-side resizable panel (react-resizable-panels); collapses when `selectedNode` is null
