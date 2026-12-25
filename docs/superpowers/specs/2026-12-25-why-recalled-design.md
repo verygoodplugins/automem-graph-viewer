@@ -27,8 +27,8 @@ weights is worse than no bar.
 
 ## What the server returns
 
-Checked against `automem` `origin/develop` (202a959) and against a live
-14,848-memory store (numbers only, no memory text).
+Checked against `automem` `origin/develop` (202a959) and against a live store
+(numbers only, no memory text).
 
 - Beside `memory`, every result has `final_score`, `match_type`, `match_score`,
   `source` and `score_components`. Array order is the rank.
@@ -39,9 +39,9 @@ Checked against `automem` `origin/develop` (202a959) and against a live
   `relevance_gated`, `original_text` and `inherited_*` are diagnostics and are
   never added.
 - The weights are server settings and are not in the response.
-- On the live store the code defaults reproduced 16 and 11 of 100 scores. The
-  store runs with a relevance weight of 0.15 (default 0). With that one change
-  every score reproduces to 1e-15, the state replacements included.
+- On the live store the code defaults reproduced 16 and 11 of 100 scores,
+  because one weight there is not the default. With that weight corrected every
+  score reproduces to 1e-15, the state replacements included.
 - Scores are not capped at 1 (1.73 seen; a language or style word in the query
   adds up to 0.9 of `context`). `vector` can be negative.
 - Some names mislead. `relevance` is the consolidation decay score and has
@@ -178,8 +178,8 @@ resting brightness, a size or a hue.
   scored results, a score that does not add up, a server with no score fields,
   meaning search off, dropped results, a style boost, trending, state
   replacements, a failed search, a slow search.
-- Live store, one search, numbers only: weights proven (relevance 0.15), 100 of
-  100 scores reproduced, largest error 1.1e-16, under 1 ms.
+- Live store, one search, numbers only: weights proven, 100 of 100 scores
+  reproduced, largest error 1.1e-16, under 1 ms.
 
 ## Not done
 
