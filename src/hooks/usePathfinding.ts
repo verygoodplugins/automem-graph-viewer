@@ -5,7 +5,7 @@
  * Stronger relationships = lower weight = preferred path.
  *
  * A path only runs over relationship types that are shown (the Settings toggles),
- * so it never lights memories with no line between them. Time travel and the tag
+ * so hiding a type never leaves a path lit along its links. Time travel and the tag
  * filter do not narrow it: time travel's visible set is new on every playback frame.
  */
 
@@ -35,7 +35,9 @@ interface PathfindingState {
   sourceId: string | null
   targetId: string | null
   isSelectingTarget: boolean
-  activePath: number // Index the user stepped to; can be past the end while links are hidden
+  // The path the user stepped to. Null until they step, so the view follows the
+  // best path. Its index is the fallback while a toggle keeps it out of the list.
+  chosen: { key: string; index: number } | null
 }
 
 interface Link {
@@ -245,6 +247,11 @@ function findAlternativePaths(
   return alternatives
 }
 
+/** The same memories in the same order are the same path, whichever links join them */
+function pathKeyOf(path: PathResult): string {
+  return path.path.map(step => step.nodeId).join('\n')
+}
+
 function pathsEqual(path1: PathStep[], path2: PathStep[]): boolean {
   if (path1.length !== path2.length) return false
   return path1.every((step, i) => step.nodeId === path2[i].nodeId)
@@ -255,9 +262,9 @@ export function usePathfinding({ nodes: _nodes, edges, relationshipVisibility }:
     sourceId: null,
     targetId: null,
     isSelectingTarget: false,
-    activePath: 0,
+    chosen: null,
   })
-  const { sourceId, targetId } = state
+  const { sourceId, targetId, chosen } = state
 
   // Derived, not stored: hiding or showing a relationship type, an expansion and
   // a live link all change which paths there are. Costs nothing until both ends
@@ -273,9 +280,14 @@ export function usePathfinding({ nodes: _nodes, edges, relationshipVisibility }:
     return [primaryPath, ...findAlternativePaths(adjacency, source, target, primaryPath)]
   }, [sourceId, targetId, edges, relationshipVisibility])
 
-  // Clamped on read, so the path the user stepped to returns with its links.
+  // Found on read, so the path the user stepped to stays put when the list around
+  // it changes, and comes back when its own links are shown again.
   const pathCount = paths.length
-  const activePath = Math.min(state.activePath, Math.max(0, pathCount - 1))
+  const activePath = useMemo(() => {
+    if (!chosen) return 0
+    const index = paths.findIndex(path => pathKeyOf(path) === chosen.key)
+    return index !== -1 ? index : Math.min(chosen.index, Math.max(0, paths.length - 1))
+  }, [paths, chosen])
   const currentPath = paths[activePath] ?? null
 
   // Start path selection from a node
@@ -285,7 +297,7 @@ export function usePathfinding({ nodes: _nodes, edges, relationshipVisibility }:
       sourceId: nodeId,
       targetId: null,
       isSelectingTarget: true,
-      activePath: 0,
+      chosen: null,
     }))
   }, [])
 
@@ -293,7 +305,7 @@ export function usePathfinding({ nodes: _nodes, edges, relationshipVisibility }:
   const completePathSelection = useCallback((targetId: string) => {
     setState(prev => {
       if (!prev.sourceId || prev.sourceId === targetId) return prev
-      return { ...prev, targetId, isSelectingTarget: false, activePath: 0 }
+      return { ...prev, targetId, isSelectingTarget: false, chosen: null }
     })
   }, [])
 
@@ -303,7 +315,7 @@ export function usePathfinding({ nodes: _nodes, edges, relationshipVisibility }:
       sourceId: null,
       targetId: null,
       isSelectingTarget: false,
-      activePath: 0,
+      chosen: null,
     })
   }, [])
 
@@ -313,18 +325,16 @@ export function usePathfinding({ nodes: _nodes, edges, relationshipVisibility }:
       ...prev,
       targetId: null,
       isSelectingTarget: false,
-      activePath: 0,
+      chosen: null,
     }))
   }, [])
 
   // Cycle through alternative paths
   const stepPath = useCallback((step: 1 | -1) => {
-    if (pathCount === 0) return
-    setState(prev => ({
-      ...prev,
-      activePath: (Math.min(prev.activePath, pathCount - 1) + step + pathCount) % pathCount,
-    }))
-  }, [pathCount])
+    if (paths.length === 0) return
+    const index = (activePath + step + paths.length) % paths.length
+    setState(prev => ({ ...prev, chosen: { key: pathKeyOf(paths[index]), index } }))
+  }, [paths, activePath])
   const nextPath = useCallback(() => stepPath(1), [stepPath])
   const previousPath = useCallback(() => stepPath(-1), [stepPath])
 

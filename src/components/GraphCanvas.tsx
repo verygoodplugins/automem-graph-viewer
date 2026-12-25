@@ -2167,7 +2167,14 @@ function InstancedNodes({
   // toggle recomputes focusStates, so this covers hidden links too.
   useEffect(
     () => invalidate(),
-    [hoveredNode, pathNodeIds, focusStates, invalidate],
+    [
+      hoveredNode,
+      pathNodeIds,
+      pathSourceId,
+      pathTargetId,
+      focusStates,
+      invalidate,
+    ],
   );
 
   // Refs to hold latest time travel state (needed for useFrame closure)
