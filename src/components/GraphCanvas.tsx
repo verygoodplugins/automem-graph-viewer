@@ -2110,6 +2110,9 @@ function InstancedNodes({
     y: number;
     time: number;
     button: number;
+    // The label under the press, if any. The camera or the layout can carry
+    // another one under the pointer before the release.
+    clusterId: string | null;
   } | null>(null);
 
   // DOM-level click handling (bypasses R3F's event system which doesn't work with OrbitControls)
@@ -2123,6 +2126,7 @@ function InstancedNodes({
         y: e.clientY,
         time: Date.now(),
         button: e.button,
+        clusterId: pickTarget(e)?.cluster?.id ?? null,
       };
     };
 
@@ -2131,21 +2135,21 @@ function InstancedNodes({
         pointerDownRef.current = null;
         return;
       }
-      if (!pointerDownRef.current) return;
+      const pressed = pointerDownRef.current;
+      if (!pressed) return;
 
-      const dx = e.clientX - pointerDownRef.current.x;
-      const dy = e.clientY - pointerDownRef.current.y;
-      const dt = Date.now() - pointerDownRef.current.time;
+      const dx = e.clientX - pressed.x;
+      const dy = e.clientY - pressed.y;
+      const dt = Date.now() - pressed.time;
       const distance = Math.sqrt(dx * dx + dy * dy);
 
-      // Consider it a click if moved less than 5px and less than 300ms
-      const isClick = distance < 5 && dt < 300;
-
-      if (isClick) {
+      // Moved 5px or more: a drag, not a click.
+      if (distance < 5) {
         const hit = pickTarget(e);
         if (hit?.cluster) {
-          onClusterClick(hit.cluster);
-        } else if (hit) {
+          // A label works like a button: press and release on it, however long.
+          if (hit.cluster.id === pressed.clusterId) onClusterClick(hit.cluster);
+        } else if (hit && dt < 300) {
           // Toggle selection
           onNodeSelect(selectedNode?.id === hit.node.id ? null : hit.node);
         }
