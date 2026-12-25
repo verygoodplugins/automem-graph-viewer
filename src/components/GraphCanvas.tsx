@@ -118,7 +118,6 @@ import { getEdgeStyle } from "../lib/edgeStyles";
 import { TRACE_START, TRACE_END, TRACE_PATH } from "../lib/palette";
 import { matchesSearch } from "../lib/searchMatch";
 import { getDefaultHandBridgeUrl } from "../lib/handBridge";
-import { EdgeParticles } from "./EdgeParticles";
 import { ActivityPulses } from "./ActivityPulses";
 import { edgeControlPoint, edgePairKey } from "../lib/edgeArc";
 import { activity } from "../lib/activity";
@@ -1510,17 +1509,6 @@ function Scene({
           hasTagFilter={hasTagFilter}
           searchTerm={searchTerm}
           searchMatchingIds={matchingIds}
-        />
-
-        {/* Ambient edge particles - flowing along edges */}
-        <EdgeParticles
-          edges={edges}
-          nodes={layoutNodes}
-          // Ambient flow is noise while the search spotlight is on.
-          enabled={!performanceMode && !spotlightActive}
-          particlesPerEdge={2}
-          animatedPositions={animPositions}
-          nodeIdToIdx={nodeIdToIdx}
         />
 
         {/* Activity pulses — travelling dots for ripples, paths and live events */}
