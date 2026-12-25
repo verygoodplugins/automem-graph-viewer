@@ -288,6 +288,14 @@ export default function App() {
   // Reset view callback - will be set by GraphCanvas
   const [resetViewFn, setResetViewFn] = useState<(() => void) | null>(null)
 
+  // Signing out unmounts the panel but not App. A selection that survived it
+  // would sit behind a closed inspector, and picking it again would not reopen it.
+  useEffect(() => {
+    if (isAuthenticated) return
+    setSelectedNode(null)
+    setSearchTerm('')
+  }, [isAuthenticated])
+
   // Imperative camera-navigation handle, populated by GraphCanvas. Used by the
   // inspector "navigate" action, breadcrumb jumps, and the select-to-focus effect.
   const navigateForBookmarksRef = useRef<
@@ -295,6 +303,10 @@ export default function App() {
   >(null)
   const inspectorPanelRef = useRef<ImperativePanelHandle>(null)
   const [isInspectorOpen, setIsInspectorOpen] = useState(false)
+  // Width to open at: 25%, then whatever it had when last closed from here. Read
+  // at close rather than on resize, because dragging the panel shut passes
+  // through minSize, which is not a width anyone chose.
+  const inspectorSizeRef = useRef(25)
   // Id we last flew the camera to, so search-box edits (which also retrigger the
   // effect below via searchTerm) don't re-fly to an already-centered node.
   const lastNavigatedIdRef = useRef<string | null>(null)
@@ -309,8 +321,10 @@ export default function App() {
   // selection path funnels through here, so we don't fire a competing animation.
   useEffect(() => {
     if (selectedNode || searchTerm.trim()) {
-      inspectorPanelRef.current?.expand()
+      if (inspectorPanelRef.current?.isCollapsed()) inspectorPanelRef.current.resize(inspectorSizeRef.current)
     } else {
+      const size = inspectorPanelRef.current?.getSize() ?? 0
+      if (size > 0) inspectorSizeRef.current = size
       inspectorPanelRef.current?.collapse()
     }
     if (!selectedNode) {
@@ -1257,7 +1271,7 @@ export default function App() {
       <div className="reveal flex-1 flex overflow-hidden" style={{ animationDelay: '90ms' }}>
         <PanelGroup direction="horizontal" className="flex-1">
           {/* Graph Canvas */}
-          <Panel defaultSize={75} minSize={40}>
+          <Panel defaultSize={100} minSize={40}>
             <div ref={canvasContainerRef} className="h-full relative">
               {isLoading && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/50 z-10">
@@ -1532,7 +1546,9 @@ export default function App() {
             ref={inspectorPanelRef}
             collapsible
             collapsedSize={0}
-            defaultSize={25}
+            // Closed from the first render: the effect that opens it cannot close
+            // it for us, because it first runs while the connect screen is up.
+            defaultSize={0}
             minSize={15}
             maxSize={40}
             onExpand={() => setIsInspectorOpen(true)}
