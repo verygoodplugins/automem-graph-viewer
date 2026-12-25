@@ -9,7 +9,8 @@ import { TYPE_COLORS } from '@/lib/palette'
  *   colour      memory type
  *   size        importance
  *   brightness  importance (resting) — nothing else
- *   flash       activity, right now (stored, linked, updated, or a hop ripple)
+ *   flash       activity, right now (stored, linked, updated, a hop ripple),
+ *               or the best results of your own search as they arrive
  *   bright pulse  the direction something travelled along a link
  *   dim         outside the current search, filter or selection
  *
@@ -91,7 +92,7 @@ export function Legend({ open, onToggle }: LegendProps) {
         />
         <Row
           term="Flash"
-          detail="Active just now"
+          detail="Active or found just now"
           sample={
             <span
               className="block rounded-full"

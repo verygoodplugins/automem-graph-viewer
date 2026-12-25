@@ -242,9 +242,22 @@ export async function fetchGraphStats(): Promise<GraphStats> {
  */
 export const MAX_RECALL = 100
 
-/** One memory in a /recall response: id at top level, the record nested under `memory`. */
+/**
+ * One memory in a /recall response: id at top level, the record nested under
+ * `memory`, and beside it the score it ranked by. Every score field is
+ * optional: an older server sends none of them. `lib/recallExplain` is the
+ * only reader of the score fields.
+ */
 export interface RecallResult {
   id: string
+  /** What the list is ordered by. Not capped at 1. */
+  final_score?: number
+  /** The channel that found it: vector, keyword, metadata, state_replacement, trending, tag. */
+  match_type?: string
+  /** Present on a result the server scored itself; absent on a replacement whose score was copied. */
+  original_score?: number
+  /** The signals behind the score, before the server's weights. */
+  score_components?: Record<string, unknown>
   memory?: {
     content?: string
     type?: string
@@ -265,6 +278,13 @@ export interface RecallResponse {
   count: number
   results: RecallResult[]
   query?: string
+  /** The words the server searched for, taken from the query. */
+  keywords?: string[]
+  vector_search?: { enabled?: boolean; matched?: boolean }
+  /** Present when the server cut results that scored too far below the rest. */
+  score_filter?: { filtered_count?: number }
+  /** Present when the query named a language or style the server boosts for. */
+  context_priority?: { language?: string | null; context?: string | null; injected?: boolean }
 }
 
 /**
@@ -285,8 +305,9 @@ export async function fetchRecall(query: string, limit: number = MAX_RECALL): Pr
 /**
  * Map a /recall result into a GraphNode, run through the same `normalizeNode` the
  * expand reducer uses so list rows have a color and a later merge stays
- * consistent. `result.memory.type` is the generic "Memory" today, so the node
- * shows the fallback color until it's expanded into the graph and gets real edges.
+ * consistent. A server that does not send the memory's real type sends
+ * "Memory", and the node then shows the fallback colour until it is expanded
+ * into the graph.
  */
 export function mapRecallResultToNode(
   result: RecallResult,

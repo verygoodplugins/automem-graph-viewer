@@ -116,6 +116,8 @@ edges.
   `matchesSearch` predicate, so when the list reads "10+" the scene still highlights only the
   matches already in the snapshot. Intentional: the list is the whole-store surface; the
   spotlight is an in-view affordance; clicking a row brings its target into the scene.
+  (Superseded 2026-12-25 by `2026-12-25-why-recalled-design.md`: the spotlight is now the
+  server's results that are loaded. Unloaded results still need a click.)
 - Pagination / "load more" beyond the 100-result cap (surface "100+, refine" instead).
 
 ## Verification

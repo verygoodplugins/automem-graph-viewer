@@ -3,6 +3,14 @@ import { Search, ArrowRight, Loader2, Plus, Tag } from 'lucide-react'
 import type { GraphNode } from '@/lib/types'
 import { searchRelevance } from '@/lib/searchMatch'
 import { buildSnippet, findMatchedTag, relativeDate } from '@/lib/searchSnippet'
+import {
+  GROUP_LABEL,
+  channelChip,
+  formatScore,
+  scoreSummary,
+  type RecallExplain,
+} from '@/lib/recallExplain'
+import { ScoreBar, ToneSwatch } from './RecallBreakdown'
 
 interface SearchResultsListProps {
   /** The currently-rendered node set (App's importance-filtered nodes, the loaded scene). */
@@ -13,6 +21,8 @@ interface SearchResultsListProps {
   count?: number
   /** True when the server result set hit the cap — there may be more; refine. */
   capped?: boolean
+  /** Why each server result is there (its score and what the score is made of). */
+  explain?: RecallExplain
   /** Recall request in flight. */
   isLoading?: boolean
   /** Recall request failed — we degrade to local substring matches. */
@@ -49,6 +59,7 @@ export function SearchResultsList({
   results,
   count,
   capped,
+  explain,
   isLoading,
   isError,
   loadingId,
@@ -118,6 +129,62 @@ export function SearchResultsList({
   // self-contradictory. "+" (capped) semantics are preserved by the caller.
   const headlineCount = Math.max(count ?? 0, display.length)
 
+  // What shaped this list, said once in the header. `hasBreakdown` also gates
+  // the bar's key: with no weights that fit there are no segments to explain.
+  const hasBreakdown = !!explain && explain.order.some((id) => explain.byId[id]?.parts)
+  const scoreNotes = useMemo(() => {
+    // `caveats` change how the list should be read and are always shown.
+    // `details` are for the curious and sit behind a disclosure.
+    const caveats: string[] = []
+    const details: string[] = []
+    if (!explain || explain.order.length === 0 || !explain.scored) return { caveats, details }
+    details.push(
+      explain.barScale > 1
+        ? `Bars compare scores within this search. A full bar is ${formatScore(explain.barScale)}, the best score here.`
+        : 'Bars compare scores within this search. A full bar is a score of 1.00.',
+    )
+    if (explain.keywords.length > 0) {
+      details.push(`Words counted: ${explain.keywords.join(', ')}.`)
+    } else {
+      details.push('No words counted.')
+    }
+    if (explain.droppedCount > 0) {
+      details.push(`${explain.droppedCount.toLocaleString()} dropped for low scores.`)
+    }
+    if (explain.meaning === 'off') {
+      caveats.push('Search by meaning is off on this server.')
+    } else if (explain.meaning === 'empty' && explain.keywords.length > 0) {
+      caveats.push('Search by meaning found nothing, or failed.')
+    }
+    if (explain.boost) {
+      const { language, injected } = explain.boost
+      caveats.push(
+        (language
+          ? `The server read this as a search about ${language}, so memories with a matching tag, type or detail got extra points.`
+          : 'The server read this as a search about style or preferences, so memories with a matching tag, type or detail got extra points.') +
+          (injected ? ' It also added memories because they carry a matching tag.' : ''),
+      )
+    }
+    if (!explain.hasSignals) {
+      caveats.push('This server sent scores without the signals behind them, so there is no breakdown.')
+    } else if (!explain.weights) {
+      caveats.push(
+        explain.determined
+          ? 'These scores do not add up from the signals the server sent, so they are shown without a breakdown.'
+          : 'These results are too few, or too alike, to work out how this server weighs its signals. Scores are shown without a breakdown.',
+      )
+    } else if (!explain.weightsProven) {
+      caveats.push(
+        'These results are too few, or too alike, to prove how this server weighs its signals. The breakdown uses weights that fit these scores.',
+      )
+    } else if (explain.customWeights.length > 0) {
+      details.push(
+        `This server weighs signals its own way: ${explain.customWeights.join(', ')}. Worked out from the scores.`,
+      )
+    }
+    return { caveats, details }
+  }, [explain])
+
   if (display.length === 0) {
     if (isLoading) {
       return (
@@ -161,6 +228,36 @@ export function SearchResultsList({
         <div className="text-xs text-ink-3 truncate mt-1">
           {isError ? 'Showing loaded matches only' : 'Across all your memories'} · “{searchTerm}”
         </div>
+        {(hasBreakdown || scoreNotes.caveats.length > 0 || scoreNotes.details.length > 0) && (
+          <div className="mt-1.5 space-y-0.5 text-[11px] text-ink-3 leading-snug">
+            {hasBreakdown && (
+              <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                <span className="text-ink-4">Score bar</span>
+                {(['match', 'memory', 'boost'] as const).map((group) => (
+                  <span key={group} className="inline-flex items-center gap-1">
+                    <ToneSwatch group={group} />
+                    {GROUP_LABEL[group]}
+                  </span>
+                ))}
+              </p>
+            )}
+            {scoreNotes.caveats.map((note) => (
+              <p key={note}>{note}</p>
+            ))}
+            {scoreNotes.details.length > 0 && (
+              <details>
+                <summary className="cursor-pointer text-ink-4 hover:text-ink-3 select-none">
+                  How this list is scored
+                </summary>
+                <div className="mt-0.5 space-y-0.5">
+                  {scoreNotes.details.map((note) => (
+                    <p key={note}>{note}</p>
+                  ))}
+                </div>
+              </details>
+            )}
+          </div>
+        )}
 
         {/* Sort strip */}
         <div className="flex items-center gap-1 mt-2.5">
@@ -232,6 +329,13 @@ export function SearchResultsList({
           // show neither — the row's type/recency still carry the signal).
           const matchedTag = snippet.matchedContent ? null : findMatchedTag(node.tags, lower)
           const rel = relativeDate(node.timestamp)
+          const why = explain?.byId[node.id]
+          const hasScore = !!why && why.score !== null
+          const chip = why ? channelChip(why) : null
+          // Listed because it matches among the loaded memories, not because
+          // the server returned it. `explain` is only set once the server has
+          // answered, so this also covers an answer with no results.
+          const localOnly = !why && !!explain
           return (
             <button
               key={node.id}
@@ -254,20 +358,25 @@ export function SearchResultsList({
                       {rel}
                     </span>
                   )}
-                  {/* Thin importance bar — same encoding as node size in the scene */}
-                  <span
-                    className="h-[3px] w-10 rounded-full bg-white/10 overflow-hidden flex-shrink-0"
-                    title={`Importance ${node.importance.toFixed(2)}`}
-                  >
+                  {/* Thin importance bar — same encoding as node size in the scene.
+                      A scored row leaves it out: its score bar already carries
+                      importance, on another scale, and two bars would be read
+                      against each other. */}
+                  {!hasScore && (
                     <span
-                      className="block h-full rounded-full"
-                      style={{
-                        width: `${Math.round(Math.min(1, Math.max(0, node.importance)) * 100)}%`,
-                        backgroundColor: node.color,
-                        opacity: 0.85,
-                      }}
-                    />
-                  </span>
+                      className="h-[3px] w-10 rounded-full bg-white/10 overflow-hidden flex-shrink-0"
+                      title={`Importance ${node.importance.toFixed(2)}`}
+                    >
+                      <span
+                        className="block h-full rounded-full"
+                        style={{
+                          width: `${Math.round(Math.min(1, Math.max(0, node.importance)) * 100)}%`,
+                          backgroundColor: node.color,
+                          opacity: 0.85,
+                        }}
+                      />
+                    </span>
+                  )}
                   {!inGraph && (
                     <span className="text-[10px] text-ink-4 inline-flex items-center gap-0.5 ml-auto">
                       <Plus className="w-3 h-3" />
@@ -292,11 +401,40 @@ export function SearchResultsList({
                     )
                   )}
                 </div>
+                {why && why.score !== null && explain && (
+                  <div className="mt-1.5 text-[10px] text-ink-3" title={scoreSummary(why)}>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono tabular-nums text-ink-4">#{why.rank}</span>
+                      <ScoreBar explanation={why} barScale={explain.barScale} className="flex-1" />
+                      <span className="font-mono tabular-nums text-ink-2">{formatScore(why.score)}</span>
+                    </div>
+                    {((why.parts && why.parts.length > 0) || chip) && (
+                      <div className="flex items-center gap-1.5 mt-1">
+                        <span className="truncate">
+                          {(why.parts ?? [])
+                            .slice(0, 2)
+                            .map((part) => part.label.toLowerCase())
+                            .join(' + ')}
+                        </span>
+                        {chip && (
+                          <span className="ml-auto flex-shrink-0 px-1.5 py-px rounded bg-white/5">
+                            {chip}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {localOnly && (
+                  <div className="mt-1.5 text-[10px] text-ink-4">
+                    Not in the server’s results. Its loaded text, tags or type match your search.
+                  </div>
+                )}
                 {matchedTag && (
                   <div className="mt-1">
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-ink-2 bg-[rgba(232,236,244,0.12)]">
                       <Tag className="w-2.5 h-2.5" />
-                      matched: {matchedTag}
+                      tag contains your text: {matchedTag}
                     </span>
                   </div>
                 )}
