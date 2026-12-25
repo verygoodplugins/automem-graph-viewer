@@ -2197,7 +2197,8 @@ function InstancedNodes({
   timeTravelActiveRef.current = timeTravelActive;
   timeTravelVisibleNodesRef.current = timeTravelVisibleNodes;
 
-  // Like the hover above: a timeline step alone touches no R3F prop either.
+  // Like the hover above: a timeline step alone touches no R3F prop either. This
+  // asks for the first frame; the frame loop below asks for the rest.
   useEffect(
     () => invalidate(),
     [timeTravelActive, timeTravelVisibleNodes, invalidate],
@@ -2306,10 +2307,11 @@ function InstancedNodes({
   const fireWhite = useMemo(() => new THREE.Color(1, 1, 1), []);
 
   // Update instance matrices and colors each frame
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     if (!meshRef.current) return;
 
     const mesh = meshRef.current;
+    let resizing = false;
     // One clock read and one idle check per frame: when nothing is firing the
     // per-node activity lookup below is skipped entirely.
     const frameNow = performance.now();
@@ -2377,6 +2379,7 @@ function InstancedNodes({
       // sits at exactly 0 (the clamp below lands on it), and reading that 0 as
       // "missing" restarted it from full size on the next frame (issue #34).
       const currentScale = scalesRef.current[i] ?? 1;
+      if (Math.abs(targetScale - currentScale) > 0.01) resizing = true;
       // Factors are clamped to 1: in performance mode the first frame after an
       // idle stretch has a `delta` of whole seconds, and an unclamped lerp
       // would overshoot the target many times over for that frame.
@@ -2564,6 +2567,9 @@ function InstancedNodes({
     // so drop it or those that drift outside go dead. The next pick rebuilds it.
     mesh.boundingSphere = null;
     drawnMeshRef.current = mesh;
+    // Performance mode draws on demand: without this, dragging the timeline left
+    // the last memories it hid stuck partway, still visible and clickable.
+    if (resizing) state.invalidate();
   });
 
   // Don't render the mesh with zero instances. Doing so makes the material's
