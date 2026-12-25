@@ -747,14 +747,32 @@ function Scene({
     }
   }, [onReheatReady, reheat]);
 
+  // Camera flights below write the camera every frame for up to 3s. Each one
+  // notes this number when it starts and stops once it has changed, so a flight
+  // still in the air cannot undo a reset.
+  const flightEpochRef = useRef(0);
+
   // Reset view function - centers the graph and resets rotation
   const resetView = useCallback(() => {
+    flightEpochRef.current += 1;
     if (groupRef.current) {
       groupRef.current.position.set(0, 0, 0);
       groupRef.current.rotation.set(0, 0, 0);
     }
-    if (controlsRef.current) {
-      controlsRef.current.reset();
+    // The graph may still be coasting after a hand let go of it, and a hand that
+    // holds it has to start over from here or it would pull the graph back.
+    grabVelocityRef.current.set(0, 0, 0);
+    inertiaActiveRef.current = false;
+    wasGrabbingRef.current = false;
+    wasBimanualRef.current = false;
+    const controls = controlsRef.current;
+    if (controls) {
+      // reset() keeps the glide left over from a drag, which would then carry the
+      // camera away from home again. An update without damping uses it up first.
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = true;
+      controls.reset();
     }
   }, []);
 
@@ -778,8 +796,10 @@ function Scene({
       const endTarget = new THREE.Vector3(x, y, z ?? 0);
       const startTime = performance.now();
       const duration = 400;
+      const epoch = flightEpochRef.current;
 
       const animate = () => {
+        if (flightEpochRef.current !== epoch) return;
         const elapsed = performance.now() - startTime;
         const progress = Math.min(elapsed / duration, 1);
         const eased = 1 - Math.pow(1 - progress, 3); // ease out cubic
@@ -850,8 +870,10 @@ function Scene({
 
       const startTime = performance.now();
       const duration = 600;
+      const epoch = flightEpochRef.current;
 
       const animate = () => {
+        if (flightEpochRef.current !== epoch) return;
         const elapsed = performance.now() - startTime;
         const progress = Math.min(elapsed / duration, 1);
         const eased = 1 - Math.pow(1 - progress, 3); // ease out cubic
@@ -889,6 +911,7 @@ function Scene({
       const controls = controlsRef.current;
       const startTarget = controls.target.clone();
       const startCamPos = camera.position.clone();
+      const epoch = flightEpochRef.current;
 
       // Plain fly: ease the orbit target to a FIXED endpoint over 400ms. Used for
       // breadcrumb / inspector / linear-nav jumps to nodes already settled in the
@@ -902,6 +925,7 @@ function Scene({
         const startTime = performance.now();
         const duration = 400;
         const animate = () => {
+          if (flightEpochRef.current !== epoch) return;
           const progress = Math.min(
             (performance.now() - startTime) / duration,
             1,
@@ -946,6 +970,7 @@ function Scene({
       const settleCap = 3000; // backstop only; isSimulating is the real terminator
 
       const animate = () => {
+        if (flightEpochRef.current !== epoch) return;
         const elapsed = performance.now() - startTime;
         const progress = Math.min(elapsed / duration, 1);
         const eased = 1 - Math.pow(1 - progress, 3); // ease out cubic
@@ -1002,7 +1027,6 @@ function Scene({
 
   const hoveredClusterId = explicitHoveredClusterId ?? derivedHoveredClusterId;
 
-  const [autoRotate, setAutoRotate] = useState(false);
   const groupRef = useRef<THREE.Group>(null);
   const controlsRef = useRef<OrbitControlsImpl>(null);
 
@@ -1164,11 +1188,6 @@ function Scene({
   const [pinchStrength, setPinchStrength] = useState(0);
   const pinchStrengthRef = useRef(0);
 
-  // Stop auto-rotate on user interaction
-  const handleInteractionStart = useCallback(() => {
-    setAutoRotate(false);
-  }, []);
-
   // Track world position at grab start for displacement-based movement
   const grabStartPosRef = useRef({ x: 0, y: 0, z: 0 });
   const grabPrevTargetRef = useRef(new THREE.Vector3());
@@ -1313,12 +1332,13 @@ function Scene({
 
     // --- Grab: follow target with damping + inertial coast on release ---
     if (isGrabbing) {
-      // On first frame of grab, capture current world position
+      // On first frame of grab, capture current world position. The deltas count
+      // from where the hand closed, which is earlier when a reset starts it over.
       if (grabDeltas.grabStart || !wasGrabbingRef.current) {
         grabStartPosRef.current = {
-          x: group.position.x,
-          y: group.position.y,
-          z: group.position.z,
+          x: group.position.x - grabDeltas.panX,
+          y: group.position.y - grabDeltas.panY,
+          z: group.position.z - grabDeltas.panZ,
         };
         grabPrevTargetRef.current.set(
           group.position.x,
@@ -1492,9 +1512,6 @@ function Scene({
         makeDefault
         enableDamping
         dampingFactor={0.05}
-        autoRotate={autoRotate && !isSimulating && !gestureControlEnabled}
-        autoRotateSpeed={0.5}
-        onStart={handleInteractionStart}
         minDistance={20}
         maxDistance={2500}
       />

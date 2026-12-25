@@ -5,12 +5,13 @@
  * Captures raw landmarks, computed metrics, and gesture state.
  *
  * Usage:
- * 1. Press 'R' to start/stop recording
+ * 1. Open the app with ?test=true, then call window.__handTest.startRecording()
+ *    and stopRecording()
  * 2. Recordings are saved to localStorage and can be downloaded as JSON
  * 3. Use useHandPlayback to replay recordings without iPhone
  */
 
-import { useState, useRef, useCallback, useEffect } from 'react'
+import { useState, useRef, useCallback } from 'react'
 import type { GestureState } from './useHandGestures'
 
 // Recording data structures
@@ -58,8 +59,6 @@ export interface HandRecording {
 export interface UseHandRecordingOptions {
   /** Maximum recording duration in ms. Default: 60000 (1 minute) */
   maxDuration?: number
-  /** Keyboard key to toggle recording. Default: 'r' */
-  toggleKey?: string
   /** Auto-download JSON when recording stops. Default: false */
   autoDownload?: boolean
 }
@@ -73,7 +72,7 @@ interface RecordingState {
 }
 
 export function useHandRecording(options: UseHandRecordingOptions = {}) {
-  const { maxDuration = 60000, toggleKey = 'r', autoDownload = false } = options
+  const { maxDuration = 60000, autoDownload = false } = options
 
   const [state, setState] = useState<RecordingState>({
     isRecording: false,
@@ -245,24 +244,6 @@ export function useHandRecording(options: UseHandRecordingOptions = {}) {
       setState((prev) => ({ ...prev, isPaused: false }))
     }
   }, [state.isRecording, state.isPaused])
-
-  // Keyboard shortcut
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if typing in an input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-        return
-      }
-
-      if (e.key.toLowerCase() === toggleKey.toLowerCase() && !e.metaKey && !e.ctrlKey) {
-        e.preventDefault()
-        toggleRecording()
-      }
-    }
-
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [toggleKey, toggleRecording])
 
   return {
     // State

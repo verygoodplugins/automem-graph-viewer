@@ -1,5 +1,6 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { Keyboard, X } from 'lucide-react'
+import { useModalFocus } from '../hooks/useModalFocus'
 
 interface ShortcutItem {
   key: string
@@ -19,6 +20,9 @@ export function KeyboardShortcutsHelp({
   shortcuts,
   modifierLabel,
 }: KeyboardShortcutsHelpProps) {
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useModalFocus(dialogRef, open)
+
   useEffect(() => {
     if (!open) return
 
@@ -36,10 +40,12 @@ export function KeyboardShortcutsHelp({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby="keyboard-shortcuts-title"
-      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[90] outline-none flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose()

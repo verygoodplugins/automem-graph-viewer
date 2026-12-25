@@ -1,5 +1,6 @@
 import { useEffect, useCallback, useRef } from 'react'
 import type { GraphNode, SimulationNode } from '../lib/types'
+import { hasCommandModifier, shortcutsBlocked } from '../lib/shortcuts'
 
 interface UseKeyboardNavigationOptions {
   nodes: SimulationNode[]
@@ -13,6 +14,8 @@ interface UseKeyboardNavigationOptions {
   onCancelPathfinding?: () => void
   onShowHelp?: () => void
   isPathSelecting?: boolean
+  /** Time travel is on: the timeline owns the left and right arrows. */
+  timelineActive?: boolean
   enabled?: boolean
 }
 
@@ -39,6 +42,7 @@ export function useKeyboardNavigation({
   onCancelPathfinding,
   onShowHelp,
   isPathSelecting,
+  timelineActive = false,
   enabled = true,
 }: UseKeyboardNavigationOptions) {
   const nodesRef = useRef(nodes)
@@ -140,13 +144,13 @@ export function useKeyboardNavigation({
     (event: KeyboardEvent) => {
       if (!enabled) return
 
-      // Ignore if focus is in an input
-      if (
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement
-      ) {
-        return
-      }
+      // Cmd/Ctrl+[ and ] are the breadcrumb shortcuts (App.tsx).
+      if (shortcutsBlocked(event) || hasCommandModifier(event)) return
+
+      // CapsLock flips the case of event.key, so letters are matched in lower
+      // case and Shift is read from shiftKey.
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
+      if (timelineActive && (key === 'ArrowLeft' || key === 'ArrowRight')) return
 
       const shortcuts: KeyboardShortcuts = {
         // Navigation
@@ -182,13 +186,17 @@ export function useKeyboardNavigation({
             if (node) onNodeSelect(node)
           },
         },
-        Tab: {
-          description: 'Next/previous node',
+        '[': {
+          description: 'Previous node',
           action: () => {
-            event.preventDefault()
-            const node = event.shiftKey
-              ? navigateSequential('previous')
-              : navigateSequential('next')
+            const node = navigateSequential('previous')
+            if (node) onNodeSelect(node)
+          },
+        },
+        ']': {
+          description: 'Next node',
+          action: () => {
+            const node = navigateSequential('next')
             if (node) onNodeSelect(node)
           },
         },
@@ -210,7 +218,7 @@ export function useKeyboardNavigation({
         p: {
           description: 'Start pathfinding from selected node',
           action: () => {
-            if (!event.metaKey && !event.ctrlKey && selectedRef.current) {
+            if (selectedRef.current) {
               onStartPathfinding?.()
             }
           },
@@ -218,18 +226,12 @@ export function useKeyboardNavigation({
 
         // Actions
         r: {
-          description: 'Reheat simulation',
-          action: () => {
-            if (!event.metaKey && !event.ctrlKey) {
-              onReheat?.()
-            }
-          },
-        },
-        R: {
-          description: 'Reset view',
+          description: 'Reheat simulation / Shift: reset view',
           action: () => {
             if (event.shiftKey) {
               onResetView?.()
+            } else {
+              onReheat?.()
             }
           },
         },
@@ -242,9 +244,7 @@ export function useKeyboardNavigation({
         l: {
           description: 'Toggle labels',
           action: () => {
-            if (!event.metaKey && !event.ctrlKey) {
-              onToggleLabels?.()
-            }
+            onToggleLabels?.()
           },
         },
 
@@ -257,12 +257,12 @@ export function useKeyboardNavigation({
         },
       }
 
-      const shortcut = shortcuts[event.key]
+      const shortcut = shortcuts[key]
       if (shortcut) {
         shortcut.action()
       }
     },
-    [enabled, findNodeInDirection, navigateSequential, onNodeSelect, onReheat, onResetView, onToggleSettings, onToggleLabels, onStartPathfinding, onCancelPathfinding, onShowHelp, isPathSelecting]
+    [enabled, findNodeInDirection, navigateSequential, onNodeSelect, onReheat, onResetView, onToggleSettings, onToggleLabels, onStartPathfinding, onCancelPathfinding, onShowHelp, isPathSelecting, timelineActive]
   )
 
   // Attach event listener
@@ -280,8 +280,10 @@ export function useKeyboardNavigation({
     shortcuts: [
       { key: '↑↓←→', description: 'Navigate between nodes' },
       { key: 'Shift+↑↓', description: 'Navigate in Z axis' },
-      { key: 'Tab', description: 'Next node' },
-      { key: 'Shift+Tab', description: 'Previous node' },
+      { key: ']', description: 'Next node' },
+      { key: '[', description: 'Previous node' },
+      { key: 'Cmd+[', description: 'Back in selection history' },
+      { key: 'Cmd+]', description: 'Forward in selection history' },
       { key: 'Esc', description: 'Deselect / Cancel pathfinding' },
       { key: 'P', description: 'Find path from selected node' },
       { key: 'R', description: 'Reheat simulation' },
