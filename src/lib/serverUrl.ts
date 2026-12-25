@@ -30,16 +30,21 @@ export function hasLocalDevProxy(): boolean {
 }
 
 /**
- * Initial value for the connect form's Server URL field.
+ * Initial value for the connect form's Server URL field outside embedded mode
+ * (embedded, the form shows the page's own origin and never calls this).
  *
- * A server the user already saved wins. Otherwise, under the local dev server
- * the page's own origin is the working answer: the proxy forwards the API
- * routes, while the hosted URL is a cross-origin request the API's CORS policy
- * rejects. Everywhere else keep the hosted default.
+ * A server the user already saved wins. When the page's link names a server
+ * that is not in use, the field starts empty: neither default is the server the
+ * link asked for, and where the token goes is the user's call (the form shows
+ * the link's server as text, never as the value). Otherwise, under the local
+ * dev server the page's own origin is the working answer: the proxy forwards
+ * the API routes, while the hosted URL is a cross-origin request the API's CORS
+ * policy rejects. Everywhere else keep the hosted default.
  */
-export function getDefaultServerUrl(): string {
+export function getDefaultServerUrl(linkNamesAnotherServer = false): string {
   const saved = localStorage.getItem(SERVER_KEY)
   if (saved) return saved
+  if (linkNamesAnotherServer) return ''
   return hasLocalDevProxy() ? window.location.origin : HOSTED_SERVER_URL
 }
 

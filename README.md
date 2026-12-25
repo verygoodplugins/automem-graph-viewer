@@ -2,7 +2,7 @@
 
 Standalone graph viewer frontend/runtime for AutoMem.
 
-This repository is the source of truth for the visualizer service. The `automem` API keeps `/viewer` compatibility routes as the canonical entrypoint: the API bootstraps users into this standalone app, preserves URL hash tokens, and passes `server=<automem-origin>` so the browser calls the AutoMem API instead of any Railway-private host.
+This repository is the source of truth for the visualizer service. The `automem` API keeps `/viewer` compatibility routes as the canonical entrypoint: the API bootstraps users into this standalone app, preserves URL hash tokens, and passes `server=<automem-origin>` so the browser calls the AutoMem API instead of any Railway-private host. The viewer uses that `server=` together with the token from the same link (`#token=...`).
 
 ## Screenshots
 
@@ -46,7 +46,7 @@ Production Railway deployments normally do not need viewer environment variables
 
 Do not set these on the production viewer service:
 
-- `VITE_API_TARGET` - dev-server proxy target only; production browser API calls use `?server=<automem-origin>` or saved server config
+- `VITE_API_TARGET` - dev-server proxy target only; production browser API calls use `?server=<automem-origin>` together with a token in the same link (`#token=...`), or saved server config
 - `VITE_BASE` - not used; the supported build-base variable is `VITE_BASE_PATH`
 - `VITE_ENABLE_HAND_CONTROLS` - obsolete; hand controls are runtime UI state
 

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { X, RotateCcw, Zap, Volume2 } from 'lucide-react'
 import { SettingsSection } from './SettingsSection'
 import { SliderControl } from './SliderControl'
@@ -84,7 +85,10 @@ interface SettingsPanelProps {
     serverUrl: string
     token: string | null
     tokenFromUrl: boolean
+    unusedLinkServer: string | null
   }
+  // Bumped to bring the Connection section into view (it is the last one).
+  revealConnection?: number
   onDisconnect?: () => void
 }
 
@@ -117,8 +121,23 @@ export function SettingsPanel({
   onSoundVolumeChange,
   onResetAll,
   connection,
+  revealConnection = 0,
   onDisconnect,
 }: SettingsPanelProps) {
+  // Connection sits below six other sections. When the parent asks for it
+  // (the "Details" action on the connection toast), open it and scroll it into
+  // view once it is rendered. The section is keyed on the request count, so a
+  // new request remounts it open even if the user had collapsed it.
+  const connectionRef = useRef<HTMLDivElement>(null)
+  const handledReveal = useRef(0)
+  const connectionShown = isOpen && !!connection
+  useEffect(() => {
+    if (connectionShown && revealConnection !== handledReveal.current) {
+      handledReveal.current = revealConnection
+      connectionRef.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [revealConnection, connectionShown])
+
   if (!isOpen) return null
 
   const toggleType = (type: MemoryType) => {
@@ -535,13 +554,26 @@ export function SettingsPanel({
             token, and how to sign out. Previously invisible: embedded sessions
             had no indication they were authenticated at all. */}
         {connection && (
-          <SettingsSection title="Connection" defaultOpen={false}>
-            <div className="space-y-2">
+          <SettingsSection
+            key={revealConnection}
+            title="Connection"
+            defaultOpen={!!connection.unusedLinkServer || revealConnection > 0}
+          >
+            <div ref={connectionRef} className="space-y-2">
               <div className="space-y-1">
                 <label className="text-xs text-ink-3">Server</label>
                 <div className="font-mono text-xs text-ink-2 break-all bg-black/30 border border-white/10 rounded px-2 py-1.5">
                   {connection.serverUrl}
                 </div>
+                {connection.unusedLinkServer && (
+                  <p className="text-[10px] text-ink-3 leading-relaxed break-words">
+                    This link names{' '}
+                    <span className="font-mono break-all">{connection.unusedLinkServer}</span>, which
+                    was not used. A link's server has to be a full http(s) URL and come with a
+                    token in the same link (<span className="font-mono">#token=</span>). A saved
+                    token is sent only to the server shown above.
+                  </p>
+                )}
               </div>
               <div className="space-y-1">
                 <label className="text-xs text-ink-3">API token</label>

@@ -1,6 +1,10 @@
 import type { GraphSnapshot, GraphNeighbors, GraphStats, GraphNode } from '../lib/types'
 import { normalizeNode } from '../lib/normalizeNode'
 import { resolveTypeColors } from '../lib/palette'
+import { resolveConnection, type ResolvedConnection } from '../lib/connection'
+
+const SERVER_KEY = 'automem_server'
+const TOKEN_KEY = 'automem_token'
 
 /**
  * Detect if running in embedded mode (served from /viewer/ on same origin).
@@ -11,52 +15,27 @@ export function isEmbeddedMode(): boolean {
 }
 
 /**
- * Get token from URL hash (e.g., /viewer/#token=xxx).
- * This keeps the token client-side only, never sent to server in URL.
+ * The server and token every call below uses, resolved together from the URL
+ * and saved config. The pairing rule lives in `lib/connection.ts`: nothing else
+ * in this file reads `?server=`, `?token=`, `#token=` or the saved pair.
  */
-function getTokenFromHash(): string | null {
-  const hash = window.location.hash
-  if (!hash) return null
-  const params = new URLSearchParams(hash.slice(1))
-  // `api_token` is accepted as an alias for `token` — see getTokenFromQuery.
-  return params.get('token') || params.get('api_token')
+function getConnection(): ResolvedConnection {
+  return resolveConnection({
+    search: window.location.search,
+    hash: window.location.hash,
+    embedded: isEmbeddedMode(),
+    savedServer: localStorage.getItem(SERVER_KEY),
+    savedToken: localStorage.getItem(TOKEN_KEY),
+    pageOrigin: window.location.origin,
+  })
 }
 
 function getApiBase(): string {
-  // Allow override via URL param for local dev against remote backend
-  const urlParams = new URLSearchParams(window.location.search)
-  const serverOverride = urlParams.get('server')
-  if (serverOverride) {
-    return serverOverride
-  }
-
-  if (isEmbeddedMode()) {
-    // In embedded mode, use relative URL (same origin)
-    return ''
-  }
-
-  // Check localStorage for explicit server config
-  const storedServer = localStorage.getItem('automem_server')
-  if (storedServer) {
-    return storedServer
-  }
-
-  // Default: use relative URLs so Vite proxy (dev) or same-origin (prod) handles routing
-  return ''
-}
-
-function getTokenFromQuery(): string | null {
-  const urlParams = new URLSearchParams(window.location.search)
-  // Accept `api_token` as an alias for `token`. Viewer links are routinely
-  // hand-built and `?api_token=` is a natural guess; reading only `token`
-  // silently drops the credential and surfaces as a bogus 401 ("right key,
-  // still unauthorized"). Tolerate the common alias instead.
-  return urlParams.get('token') || urlParams.get('api_token')
+  return getConnection().base
 }
 
 function getToken(): string | null {
-  // Priority: URL query param > URL hash > localStorage
-  return getTokenFromQuery() || getTokenFromHash() || localStorage.getItem('automem_token')
+  return getConnection().token
 }
 
 function getAuthHeaders(): HeadersInit {
@@ -71,31 +50,8 @@ function getAuthHeaders(): HeadersInit {
 }
 
 export function setServerConfig(serverUrl: string, token: string): void {
-  localStorage.setItem('automem_server', serverUrl)
-  localStorage.setItem('automem_token', token)
-}
-
-export function getServerConfig(): { serverUrl: string; token: string } | null {
-  // Check URL params first (for local dev against remote backend)
-  const urlParams = new URLSearchParams(window.location.search)
-  const serverOverride = urlParams.get('server')
-  const tokenOverride = urlParams.get('token') || urlParams.get('api_token')
-  if (serverOverride && tokenOverride) {
-    return { serverUrl: serverOverride, token: tokenOverride }
-  }
-
-  // In embedded mode, check for hash token
-  if (isEmbeddedMode()) {
-    const hashToken = getTokenFromHash()
-    if (hashToken) {
-      return { serverUrl: window.location.origin, token: hashToken }
-    }
-  }
-
-  const serverUrl = localStorage.getItem('automem_server')
-  const token = localStorage.getItem('automem_token')
-  if (!serverUrl || !token) return null
-  return { serverUrl, token }
+  localStorage.setItem(SERVER_KEY, serverUrl)
+  localStorage.setItem(TOKEN_KEY, token)
 }
 
 export function isAuthenticated(): boolean {
@@ -124,15 +80,22 @@ export interface ConnectionInfo {
    * such a session out; the URL has to be stripped too.
    */
   tokenFromUrl: boolean
+  /**
+   * What the link's `?server=` asked for, when that is not the server in use
+   * (it came without a token, or is not a full http(s) URL). Null otherwise.
+   */
+  unusedLinkServer: string | null
 }
 
 /** What the session is connected to and how — for the Settings "Connection" section. */
 export function getConnectionInfo(): ConnectionInfo {
+  const connection = getConnection()
   return {
-    serverUrl: getApiBase() || window.location.origin,
-    token: getToken(),
+    serverUrl: connection.base || window.location.origin,
+    token: connection.token,
     embedded: isEmbeddedMode(),
-    tokenFromUrl: !!(getTokenFromQuery() || getTokenFromHash()),
+    tokenFromUrl: connection.tokenFromUrl,
+    unusedLinkServer: connection.unusedLinkServer,
   }
 }
 
