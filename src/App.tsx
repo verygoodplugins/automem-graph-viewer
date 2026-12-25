@@ -290,8 +290,8 @@ export default function App() {
 
   // Signing out unmounts the panel but not App. A selection that survived it
   // would sit behind a closed inspector, and picking it again would not reopen it.
+  // Runs on sign-in too, for a pick that landed while the connect screen was up.
   useEffect(() => {
-    if (isAuthenticated) return
     setSelectedNode(null)
     setSearchTerm('')
   }, [isAuthenticated])
