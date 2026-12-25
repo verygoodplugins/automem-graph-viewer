@@ -1551,6 +1551,7 @@ function Scene({
           clusters={displayClusters}
           visible={clusterConfig.mode !== "none" && clusterConfig.showLabels}
           hoveredClusterId={hoveredClusterId}
+          pointedClusterId={explicitHoveredClusterId}
         />
 
         {/* Batched edges - single draw call for all edges */}

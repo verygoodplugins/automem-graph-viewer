@@ -9,20 +9,31 @@ interface ClusterLabelsProps {
   groupRef: RefObject<Group>;
   clusters: Cluster[];
   visible: boolean;
+  // Pointed at, or the cluster of the hovered memory.
   hoveredClusterId?: string | null;
+  // Pointed at itself.
+  pointedClusterId?: string | null;
 }
 
 interface ClusterLabelProps {
   cluster: Cluster;
   isHovered: boolean;
+  isPointed: boolean;
   anyHovered: boolean;
 }
 
-function ClusterLabel({ cluster, isHovered, anyHovered }: ClusterLabelProps) {
+function ClusterLabel({
+  cluster,
+  isHovered,
+  isPointed,
+  anyHovered,
+}: ClusterLabelProps) {
   // Position label above the cluster centroid
   const yOffset = cluster.radius + 8;
 
-  const titleSize = isHovered ? 4 : 3;
+  // Growing also grows the area a click hits. A hovered memory only brightens its
+  // cluster's title: grown, the title could cover the pointer and take the click.
+  const titleSize = isPointed ? 4 : 3;
   const subtitleOpacity = isHovered ? 1.0 : anyHovered ? 0.4 : 0.7;
   const titleOpacity = isHovered ? 1.0 : anyHovered ? 0.5 : 1.0;
 
@@ -77,6 +88,7 @@ export function ClusterLabels({
   clusters,
   visible,
   hoveredClusterId,
+  pointedClusterId,
 }: ClusterLabelsProps) {
   if (!visible || clusters.length === 0) return null;
 
@@ -89,6 +101,7 @@ export function ClusterLabels({
           key={cluster.id}
           cluster={cluster}
           isHovered={hoveredClusterId === cluster.id}
+          isPointed={pointedClusterId === cluster.id}
           anyHovered={anyHovered}
         />
       ))}
