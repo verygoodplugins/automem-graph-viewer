@@ -1,4 +1,4 @@
-import type { GraphSnapshot, GraphNeighbors, GraphStats, GraphNode } from '../lib/types'
+import type { GraphSnapshot, GraphNeighbors, GraphStats, GraphNode, GraphEdge } from '../lib/types'
 import { normalizeNode } from '../lib/normalizeNode'
 import { resolveTypeColors } from '../lib/palette'
 
@@ -194,6 +194,14 @@ export function getSnapshotCap(): number {
   }
 }
 
+// Old names of DISCOVERED. AutoMem renames them on links since 0.15, but its stats
+// still count them under these names. Rename both, so every surface agrees.
+const LEGACY_DISCOVERED = new Set(['EXPLAINS', 'SHARES_THEME', 'PARALLEL_CONTEXT'])
+
+function renameLegacyLinks(edges: GraphEdge[]): GraphEdge[] {
+  return edges.map((e) => (LEGACY_DISCOVERED.has(e.type) ? { ...e, type: 'DISCOVERED' } : e))
+}
+
 export async function fetchGraphSnapshot(params: SnapshotParams = {}): Promise<GraphSnapshot> {
   const searchParams = new URLSearchParams()
 
@@ -223,6 +231,7 @@ export async function fetchGraphSnapshot(params: SnapshotParams = {}): Promise<G
       ...n,
       color: type_colors[n.type] ?? n.color,
     })),
+    edges: renameLegacyLinks(snapshot.edges),
     meta: { ...snapshot.meta, type_colors },
   }
 }
@@ -247,14 +256,22 @@ export async function fetchGraphNeighbors(
 
   const url = `${getApiBase()}/graph/neighbors/${memoryId}?${searchParams}`
   const response = await fetch(url, { headers: getAuthHeaders() })
-  return handleResponse<GraphNeighbors>(response)
+  const neighbors = await handleResponse<GraphNeighbors>(response)
+  return { ...neighbors, edges: renameLegacyLinks(neighbors.edges) }
 }
 
 export async function fetchGraphStats(): Promise<GraphStats> {
   const response = await fetch(`${getApiBase()}/graph/stats`, { headers: getAuthHeaders() })
   const stats = await handleResponse<GraphStats>(response)
+  const by_relationship = { ...stats.by_relationship }
+  for (const legacy of LEGACY_DISCOVERED) {
+    if (!by_relationship[legacy]) continue
+    by_relationship.DISCOVERED = (by_relationship.DISCOVERED ?? 0) + by_relationship[legacy]
+    delete by_relationship[legacy]
+  }
   return {
     ...stats,
+    by_relationship,
     meta: { ...stats.meta, type_colors: resolveTypeColors(stats.meta?.type_colors) },
   }
 }

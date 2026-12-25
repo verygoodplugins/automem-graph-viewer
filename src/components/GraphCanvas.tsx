@@ -1500,7 +1500,6 @@ function Scene({
           nodeIdToIdx={nodeIdToIdx}
           selectedNode={selectedNode}
           relationshipVisibility={relationshipVisibility}
-          linkThickness={displayConfig.linkThickness}
           linkOpacity={displayConfig.linkOpacity}
           focusStates={focusStates}
           pathEdgeKeys={pathEdgeKeys}
@@ -1636,7 +1635,6 @@ interface BatchedEdgesProps {
   nodeIdToIdx: Map<string, number>;
   selectedNode: GraphNode | null;
   relationshipVisibility: RelationshipVisibility;
-  linkThickness: number;
   linkOpacity: number;
   focusStates: Map<string, NodeFocusState>;
   pathEdgeKeys?: Set<string>;
@@ -1655,7 +1653,6 @@ function BatchedEdges({
   nodeIdToIdx,
   selectedNode,
   relationshipVisibility,
-  linkThickness,
   linkOpacity,
   focusStates,
   pathEdgeKeys,
@@ -1767,7 +1764,10 @@ function BatchedEdges({
       } else if (isDimmed) {
         alpha *= 0.25;
       } else if (isHighlighted) {
-        alpha = 0.9;
+        // Every authored type has an opacity of 0.6 or more and gets the full 0.9.
+        // SIMILAR_TO sits lower because it is drawn twice: at 0.9 the pair would
+        // outshine a selected RELATES_TO at the default link opacity.
+        alpha = 0.9 * Math.min(1, style.opacity / 0.6);
       } else if (isSearchRelevant) {
         alpha = Math.min(1, alpha * 2.0);
       } else if (spotlightOn) {
@@ -1931,7 +1931,6 @@ function BatchedEdges({
         vertexColors
         transparent
         opacity={linkOpacity}
-        linewidth={linkThickness}
       />
     </lineSegments>
   );

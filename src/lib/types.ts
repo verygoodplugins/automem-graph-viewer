@@ -53,6 +53,11 @@ export type RelationType =
   | 'EVOLVED_INTO'
   | 'DERIVED_FROM'
   | 'PART_OF'
+  // Written by the server's enrichment and consolidation. Before AutoMem 0.15,
+  // /associate accepted them too.
+  | 'SIMILAR_TO'
+  | 'PRECEDED_BY'
+  | 'DISCOVERED'
 
 export interface GraphSnapshot {
   nodes: GraphNode[]
@@ -139,9 +144,7 @@ export interface ForceConfig {
 export interface DisplayConfig {
   showLabels: boolean
   labelFadeDistance: number   // Distance at which labels start fading
-  showArrows: boolean
   nodeSizeScale: number       // Multiplier for node sizes
-  linkThickness: number       // Base link thickness
   linkOpacity: number         // 0-1
 }
 
@@ -178,9 +181,7 @@ export const DEFAULT_FORCE_CONFIG: ForceConfig = {
 export const DEFAULT_DISPLAY_CONFIG: DisplayConfig = {
   showLabels: true,
   labelFadeDistance: 80,
-  showArrows: false,
   nodeSizeScale: 1.0,
-  linkThickness: 1.0,
   // Edges read as a faint web behind the nodes/lobes, not a dominant lattice.
   // linkOpacity is effectively squared in the renderer (baked into vertex color
   // AND the line material), so 0.3 lands at ~0.09 perceived weight.
@@ -206,4 +207,7 @@ export const DEFAULT_RELATIONSHIP_VISIBILITY: RelationshipVisibility = {
   EVOLVED_INTO: true,
   DERIVED_FROM: true,
   PART_OF: true,
+  SIMILAR_TO: true,
+  PRECEDED_BY: true,
+  DISCOVERED: true,
 }

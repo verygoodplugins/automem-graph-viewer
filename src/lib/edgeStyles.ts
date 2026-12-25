@@ -3,10 +3,7 @@ import type { RelationType } from './types'
 export interface EdgeStyle {
   color: string           // Hex color
   opacity: number         // 0-1
-  width: number          // Line width multiplier
-  dashPattern: number[] | null  // [dashSize, gapSize] or null for solid
-  arrow: boolean          // Whether to show directional arrow
-  category: 'causal' | 'temporal' | 'associative' | 'conflict' | 'hierarchical'
+  category: 'causal' | 'temporal' | 'associative' | 'conflict' | 'hierarchical' | 'inferred'
   label: string           // Human-readable name
 }
 
@@ -15,121 +12,125 @@ export interface EdgeStyle {
  * Organized by semantic category for visual coherence
  */
 export const EDGE_STYLES: Record<RelationType, EdgeStyle> = {
-  // Causal/Flow relationships (solid, bold, directional)
+  // Causal/Flow relationships
   LEADS_TO: {
     color: '#3B82F6',      // Blue
     opacity: 0.8,
-    width: 2.0,
-    dashPattern: null,
-    arrow: true,
     category: 'causal',
     label: 'Leads To',
   },
   EVOLVED_INTO: {
     color: '#06B6D4',      // Cyan
     opacity: 0.7,
-    width: 1.5,
-    dashPattern: null,
-    arrow: true,
     category: 'causal',
     label: 'Evolved Into',
   },
   DERIVED_FROM: {
     color: '#A855F7',      // Purple
     opacity: 0.7,
-    width: 1.5,
-    dashPattern: null,
-    arrow: true,
     category: 'causal',
     label: 'Derived From',
   },
 
-  // Temporal relationships (dashed, directional)
+  // Temporal relationships
   OCCURRED_BEFORE: {
     color: '#6B7280',      // Gray
     opacity: 0.6,
-    width: 1.0,
-    dashPattern: [4, 2],
-    arrow: true,
     category: 'temporal',
     label: 'Occurred Before',
   },
   INVALIDATED_BY: {
     color: '#F97316',      // Orange
     opacity: 0.6,
-    width: 1.5,
-    dashPattern: [4, 2],
-    arrow: true,
     category: 'temporal',
     label: 'Invalidated By',
   },
 
-  // Associative relationships (dotted, bidirectional)
+  // Associative relationships
   RELATES_TO: {
     color: '#94A3B8',      // Slate
     opacity: 0.6,
-    width: 1.0,
-    dashPattern: [2, 2],
-    arrow: false,
     category: 'associative',
     label: 'Relates To',
   },
   EXEMPLIFIES: {
     color: '#10B981',      // Emerald
     opacity: 0.6,
-    width: 1.5,
-    dashPattern: [2, 2],
-    arrow: false,
     category: 'associative',
     label: 'Exemplifies',
   },
   REINFORCES: {
     color: '#22C55E',      // Green
     opacity: 0.6,
-    width: 1.5,
-    dashPattern: [2, 2],
-    arrow: false,
     category: 'associative',
     label: 'Reinforces',
   },
 
-  // Conflict relationships (red, prominent)
+  // Conflict relationships
   CONTRADICTS: {
     color: '#EF4444',      // Red
     opacity: 0.7,
-    width: 2.0,
-    dashPattern: [6, 3],
-    arrow: false,
     category: 'conflict',
     label: 'Contradicts',
   },
 
-  // Preference/Hierarchy (solid, thinner)
+  // Preference/Hierarchy
   PREFERS_OVER: {
     color: '#8B5CF6',      // Violet
     opacity: 0.6,
-    width: 1.0,
-    dashPattern: null,
-    arrow: true,
     category: 'hierarchical',
     label: 'Prefers Over',
   },
   PART_OF: {
     color: '#64748B',      // Slate darker
     opacity: 0.6,
-    width: 1.0,
-    dashPattern: null,
-    arrow: true,
     category: 'hierarchical',
     label: 'Part Of',
+  },
+
+  // Inferred: types the server writes on its own. Muted earth tones, to read apart
+  // from the brighter authored colours. At rest each one stays dimmer than a
+  // RELATES_TO of the same strength (the darkest authored types, like PART_OF,
+  // can still be dimmer).
+  SIMILAR_TO: {
+    color: '#808858',      // Olive
+    // Stored once in each direction, so two lines blend on the same arc. Half the
+    // usual opacity keeps the pair below one RELATES_TO line, at rest and selected.
+    opacity: 0.3,
+    category: 'inferred',
+    label: 'Similar To',
+  },
+  PRECEDED_BY: {
+    color: '#8A5A52',      // Clay
+    opacity: 0.6,
+    category: 'inferred',
+    label: 'Preceded By',
+  },
+  DISCOVERED: {
+    color: '#B88098',      // Dusty rose
+    opacity: 0.6,
+    category: 'inferred',
+    label: 'Discovered',
   },
 }
 
 /**
- * Get style for a relationship type with fallback
+ * Get style for a relationship type. A type this build does not know (the server
+ * also writes SUMMARIZES, for one) gets a neutral style under its own name, so it
+ * never poses as RELATES_TO.
  */
-export function getEdgeStyle(type: RelationType): EdgeStyle {
-  return EDGE_STYLES[type] || EDGE_STYLES.RELATES_TO
+export function getEdgeStyle(type: string): EdgeStyle {
+  return (
+    EDGE_STYLES[type as RelationType] ?? {
+      color: '#8C8478',    // Warm gray
+      opacity: 0.6,
+      category: 'inferred',
+      label: type
+        .split('_')
+        .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+        .join(' '),
+    }
+  )
 }
 
 /**
@@ -141,23 +142,5 @@ export const CATEGORY_COLORS: Record<EdgeStyle['category'], string> = {
   associative: '#10B981',
   conflict: '#EF4444',
   hierarchical: '#8B5CF6',
-}
-
-/**
- * Get edges grouped by category for UI display
- */
-export function getEdgesByCategory(): Record<EdgeStyle['category'], RelationType[]> {
-  const groups: Record<EdgeStyle['category'], RelationType[]> = {
-    causal: [],
-    temporal: [],
-    associative: [],
-    conflict: [],
-    hierarchical: [],
-  }
-
-  for (const [type, style] of Object.entries(EDGE_STYLES)) {
-    groups[style.category].push(type as RelationType)
-  }
-
-  return groups
+  inferred: '#808858',
 }
