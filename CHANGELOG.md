@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog, and this project uses
 [Conventional Commits](https://www.conventionalcommits.org/) with Release Please.
 
+## [0.6.0](https://github.com/verygoodplugins/automem-graph-viewer/compare/automem-graph-viewer-v0.5.0...automem-graph-viewer-v0.6.0) (2026-12-25)
+
+
+### Features
+
+* **viewer:** live activity pulse, hop ripple and glow rules ([#37](https://github.com/verygoodplugins/automem-graph-viewer/issues/37)) ([56e4e24](https://github.com/verygoodplugins/automem-graph-viewer/commit/56e4e249b6a90bef3891ca15ebacd993ba3717ed))
+* **viewer:** show why a search recalled each memory ([#51](https://github.com/verygoodplugins/automem-graph-viewer/issues/51)) ([3d1ca0c](https://github.com/verygoodplugins/automem-graph-viewer/commit/3d1ca0cb24d38d389323246c588842612d346518))
+
+
+### Bug Fixes
+
+* **gestures:** pin the hand-tracking assets and free the webcam and engine when turned off ([#42](https://github.com/verygoodplugins/automem-graph-viewer/issues/42)) ([74eae67](https://github.com/verygoodplugins/automem-graph-viewer/commit/74eae671c333aef4fcf2766543f432c50963e59c))
+* **viewer:** clear node hover and keep drifted nodes clickable ([#44](https://github.com/verygoodplugins/automem-graph-viewer/issues/44)) ([c8aff0a](https://github.com/verygoodplugins/automem-graph-viewer/commit/c8aff0ac6b68a22328d51e262c45a7cb7ac7aa39))
+* **viewer:** default the connect form to the page origin in local dev ([#39](https://github.com/verygoodplugins/automem-graph-viewer/issues/39)) ([ac5c580](https://github.com/verygoodplugins/automem-graph-viewer/commit/ac5c580852a1fdba9c0cf31ce926a6b78f4e1598))
+* **viewer:** free Tab for keyboard users and make Reheat and Reset view work ([#45](https://github.com/verygoodplugins/automem-graph-viewer/issues/45)) ([a1c61f7](https://github.com/verygoodplugins/automem-graph-viewer/commit/a1c61f76a8e283b53024baf6eaf6e6ef41bbf6c9))
+* **viewer:** give machine-made links their own style and toggle, drop dead link controls ([#43](https://github.com/verygoodplugins/automem-graph-viewer/issues/43)) ([f49a5f0](https://github.com/verygoodplugins/automem-graph-viewer/commit/f49a5f08c5ae9c2a93845085cb0ca5b44ee4aedc))
+* **viewer:** keep shortcuts working on sliders and off behind the tag cloud ([#49](https://github.com/verygoodplugins/automem-graph-viewer/issues/49)) ([b486d84](https://github.com/verygoodplugins/automem-graph-viewer/commit/b486d84f4827be43846fa265483461680d96d92c))
+* **viewer:** make Find Path and the selection highlight follow the links that are shown ([#50](https://github.com/verygoodplugins/automem-graph-viewer/issues/50)) ([9903af3](https://github.com/verygoodplugins/automem-graph-viewer/commit/9903af3bbed880d1ccf3d29244f7f50eac0e9a49))
+* **viewer:** make the arrow keys work and keep keys and pinch on shown memories ([#48](https://github.com/verygoodplugins/automem-graph-viewer/issues/48)) ([a693f78](https://github.com/verygoodplugins/automem-graph-viewer/commit/a693f783d16aa7d430e3d5ffd480dee4977017ee))
+* **viewer:** remove ambient edge particles ([#40](https://github.com/verygoodplugins/automem-graph-viewer/issues/40)) ([0da492a](https://github.com/verygoodplugins/automem-graph-viewer/commit/0da492a8ffcb6dc9b6d866896395ff74342e3e44))
+* **viewer:** resolve the server and token as a pair ([#46](https://github.com/verygoodplugins/automem-graph-viewer/issues/46)) ([a8723e8](https://github.com/verygoodplugins/automem-graph-viewer/commit/a8723e876ad90a937a72f245f9b99cd9eb88fb55))
+* **viewer:** send a click to one thing and let a new camera move replace the old one ([#47](https://github.com/verygoodplugins/automem-graph-viewer/issues/47)) ([34b435a](https://github.com/verygoodplugins/automem-graph-viewer/commit/34b435a9c53545d1987c31205db93101cb95b6d9))
+* **viewer:** start with the inspector closed until a memory is selected ([#41](https://github.com/verygoodplugins/automem-graph-viewer/issues/41)) ([e2a9e48](https://github.com/verygoodplugins/automem-graph-viewer/commit/e2a9e48f145d9b72a0240ad82178683d1fbfdd5d))
+
 ## [0.5.0](https://github.com/verygoodplugins/automem-graph-viewer/compare/automem-graph-viewer-v0.4.0...automem-graph-viewer-v0.5.0) (2026-07-01)
 
 
