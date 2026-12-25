@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { connectActivityStream, type StreamEvent, type StreamStatus } from '@/api/stream'
 import { fetchGraphNeighbors, getSnapshotCap } from '@/api/client'
-import { activity, LIVE_GROUP, LIVE_GROUPS, LIVE_RECALL_GROUP } from '@/lib/activity'
+import { activity, BACKDROP_IN_MS, LIVE_GROUP, LIVE_GROUPS, LIVE_RECALL_GROUP } from '@/lib/activity'
 import { currentRelationType, getEdgeStyle } from '@/lib/edgeStyles'
 import { claimOwnRecall } from '@/lib/ownRecalls'
 import { describeEvent, recallResultIds, type ActivityItem } from '@/lib/streamEvents'
@@ -15,7 +15,8 @@ import type { ExpandableGraph } from './useExpandableGraph'
  *  (b) changes to the scene — a memory appearing the moment it is stored, its
  *      links drawing in once enrichment has made them, a pulse when two
  *      memories in view are linked, a flash when one is updated, and the
- *      results of a recall flashing in the order the server returned them.
+ *      results of a recall flashing in the order the server returned them while
+ *      the rest of the scene steps back.
  *
  * What it deliberately does NOT do:
  *  - load what a RECALL returned. Only results already drawn flash. The row says
@@ -75,14 +76,16 @@ const MAX_PAUSED_ENRICHED = 200
 const MAX_RECALL_IDS = 25
 /** Time between two results of one recall flashing. */
 const RECALL_STEP_MS = 60
+/** The scene starts to step back this long before the first result flashes. */
+const RECALL_LEAD_MS = 150
 /**
- * Recalls play one after another, this far apart: about as long as a flash
- * takes to fade. Closer, two would read as one, and a memory in both would add
- * up to more than the rest.
+ * How long the results stay lit, with the rest dimmed, after the last one has
+ * flashed. Recalls play one after another and the next starts as this ends: two
+ * at once would read as one.
  */
-const RECALL_GAP_MS = 900
+const RECALL_HOLD_MS = 1500
 /** A recall that would have to wait longer than this is listed only. */
-const RECALL_MAX_WAIT_MS = 2000
+const RECALL_MAX_WAIT_MS = 3000
 
 export interface LiveActivityOptions {
   enabled: boolean
@@ -699,7 +702,8 @@ export function useLiveActivity({
   /**
    * Flash the results of a recall that are drawn, in the order returned. All
    * equally bright (brightness is not rank) and with no dots (nothing travelled
-   * along a link). Called only for a recall that arrives while the scene is
+   * along a link). The rest of the scene steps back meanwhile: a few memories
+   * out of thousands are easy to miss. Called only for a recall that arrives while the scene is
    * live: a flash means "just now", so one held by a pause or an overview load
    * is never played later.
    */
@@ -712,13 +716,19 @@ export function useLiveActivity({
     const now = performance.now()
     const wait = Math.max(0, recallFreeAtRef.current - now)
     if (wait > RECALL_MAX_WAIT_MS) return
-    ids.forEach((id, i) =>
-      activity.fireNode(id, { delayMs: wait + i * RECALL_STEP_MS, group: LIVE_RECALL_GROUP }),
-    )
+    const lit = ids.map((id, i) => ({
+      id,
+      delayMs: wait + RECALL_LEAD_MS + i * RECALL_STEP_MS,
+    }))
+    const holdMs = RECALL_LEAD_MS + ids.length * RECALL_STEP_MS + RECALL_HOLD_MS
+    activity.openBackdrop(lit, { delayMs: wait, holdMs, group: LIVE_RECALL_GROUP })
+    lit.forEach(({ id, delayMs }) => activity.fireNode(id, { delayMs, group: LIVE_RECALL_GROUP }))
     // The wait is capped, so only the last few can still be playing or waiting.
     recallPlayingRef.current =
       wait > 0 ? [...recallPlayingRef.current.slice(-MAX_RECALL_IDS * 2), ...ids] : ids
-    recallFreeAtRef.current = now + wait + ids.length * RECALL_STEP_MS + RECALL_GAP_MS
+    // The next one's dim comes up while this one is still held, so the scene
+    // does not brighten in between.
+    recallFreeAtRef.current = now + wait + holdMs - BACKDROP_IN_MS
   }, [])
 
   /** Drop what a recall has staged. Lit memories fade as usual unless `cut` names them. */

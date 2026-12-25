@@ -12,7 +12,9 @@ import { TYPE_COLORS } from '@/lib/palette'
  *   flash       activity, right now (stored, linked, updated, recalled, a hop
  *               ripple), or the best results of your own search as they arrive
  *   bright pulse  the direction something travelled along a link
- *   dim         outside the current search, opened recall, filter or selection
+ *   lit link    joins the selection, or two memories of a search or recall
+ *   dim         outside the current search, recall, filter or selection (a live
+ *               recall dims the rest only while it plays)
  *
  * If GraphCanvas ever spends brightness on something else, this legend is
  * wrong. Change them together (see the glow constants in GraphCanvas.tsx).

@@ -2,11 +2,14 @@
  * Activity bus — the single "fire" primitive behind every animation that means
  * "something just happened to this memory".
  *
- * Two shapes, both borrowed from how neurons are filmed rather than drawn:
+ * Two shapes, both borrowed from how neurons are filmed rather than drawn (a
+ * third, the backdrop, is what they are seen against):
  *  - a NODE FIRE: brightness jumps almost instantly and fades slowly (the
  *    calcium-imaging envelope — fast rise, long decay);
  *  - an EDGE PULSE: a dot travels ONE way along an edge and lights the node it
- *    lands on.
+ *    lands on;
+ *  - a BACKDROP: for a moment, everything but a set of memories steps back, so
+ *    a flash that is a few memories out of thousands can be seen at all.
  *
  * Everything that animates activity goes through here — a click's hop ripple,
  * a found path, and the production event stream — so the scene has one visual
@@ -53,6 +56,14 @@ export const MAX_PULSES = 400
 
 const DEFAULT_PULSE_MS = 520
 
+/** How long a backdrop takes to come up, and to go again. */
+export const BACKDROP_IN_MS = 200
+const BACKDROP_OUT_MS = 700
+/** Going early, because the user took up something else. */
+const BACKDROP_CANCEL_MS = 250
+/** How long a memory takes to light once its turn comes. */
+const LIT_RISE_MS = 150
+
 interface NodeFire {
   at: number
   intensity: number
@@ -97,6 +108,37 @@ export function fireEnvelope(elapsedMs: number): number {
   return Math.exp(-(elapsedMs - FIRE_ATTACK_MS) / FIRE_DECAY_MS)
 }
 
+/** For a moment, everything but these memories steps back. */
+export interface Backdrop {
+  /**
+   * The memories that stay, each with the time it lights. Replaced, never
+   * edited, when ids drop out: its identity says whether the set is the same.
+   */
+  litAt: ReadonlyMap<string, number>
+  /** Start and end of the hold, on the group's clock. It eases out after. */
+  at: number
+  until: number
+  group?: string
+  /**
+   * Cancelled: eases out from the level it had. On the REAL clock, because the
+   * group's may be stopped by a pause, and the scene must not stay dark. `lit`
+   * is the group's time then, so a memory halfway to lit fades from there.
+   */
+  released?: { at: number; from: number; lit: number }
+}
+
+export interface BackdropOptions {
+  delayMs?: number
+  holdMs: number
+  group?: string
+}
+
+const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x)
+const smooth = (x: number) => {
+  const c = clamp01(x)
+  return c * c * (3 - 2 * c)
+}
+
 type Listener = () => void
 
 class ActivityBus {
@@ -109,6 +151,9 @@ class ActivityBus {
   /** Live pulses. The renderer iterates this; `sweep` compacts it. */
   pulses: EdgePulse[] = []
 
+  /** Backdrops up or waiting, oldest first. The renderer reads them through the methods below. */
+  backdrops: Backdrop[] = []
+
   /**
    * prefers-reduced-motion: no travelling dots and no scale bump — a pulse
    * degrades to a soft fade on the node it would have landed on.
@@ -117,7 +162,7 @@ class ActivityBus {
 
   /** Nothing queued or playing — renderers can skip their per-node lookups. */
   get idle(): boolean {
-    return this.fireCount === 0 && this.pulses.length === 0
+    return this.fireCount === 0 && this.pulses.length === 0 && this.backdrops.length === 0
   }
 
   get nodesIdle(): boolean {
@@ -133,6 +178,9 @@ class ActivityBus {
     if (this.held.size === 0) return true
     for (const p of this.pulses) {
       if (p.group === undefined || !this.held.has(p.group)) return true
+    }
+    for (const b of this.backdrops) {
+      if (b.released || b.group === undefined || !this.held.has(b.group)) return true
     }
     for (const list of this.fires.values()) {
       for (const f of list) {
@@ -173,6 +221,12 @@ class ActivityBus {
         if (f.group === group) f.at += shift
       }
     })
+    for (const b of this.backdrops) {
+      if (b.group !== group || b.released) continue
+      b.at += shift
+      b.until += shift
+      b.litAt = new Map(Array.from(b.litAt, ([id, at]) => [id, at + shift]))
+    }
     this.notify()
   }
 
@@ -231,6 +285,76 @@ class ActivityBus {
   }
 
   /**
+   * Put everything but `lit` in the background for `holdMs`. Each memory comes
+   * with its own delay, so they can light one after another.
+   */
+  openBackdrop(lit: readonly { id: string; delayMs: number }[], opts: BackdropOptions): void {
+    if (lit.length === 0) return // nothing to see: the scene stays as it is
+    const start = this.timeFor(opts.group, performance.now())
+    const at = start + (opts.delayMs ?? 0)
+    this.backdrops.push({
+      litAt: new Map(lit.map(({ id, delayMs }) => [id, start + delayMs])),
+      at,
+      until: at + opts.holdMs,
+      group: opts.group,
+    })
+    this.notify()
+  }
+
+  /** How far up a backdrop is, 0..1. */
+  backdropLevel(b: Backdrop, now: number): number {
+    if (b.released) {
+      return b.released.from * (1 - smooth((now - b.released.at) / BACKDROP_CANCEL_MS))
+    }
+    const t = this.timeFor(b.group, now)
+    if (t <= b.until) return smooth((t - b.at) / BACKDROP_IN_MS)
+    return 1 - smooth((t - b.until) / BACKDROP_OUT_MS)
+  }
+
+  /**
+   * How far something steps back, 0..1: a memory, or with no id whatever
+   * belongs to none (the web of links, the cluster haze). The strongest
+   * backdrop it is not part of decides, so one handing over to the next does
+   * not let the scene up in between. One on its way out has no say over a
+   * memory that a newer one lights.
+   */
+  recede(now: number, id?: string): number {
+    let most = 0
+    let claimed = 0
+    for (let i = this.backdrops.length - 1; i >= 0; i--) {
+      const b = this.backdrops[i]
+      if (id !== undefined && b.litAt.has(id)) {
+        claimed = Math.max(claimed, this.litIn(b, id, now))
+      } else {
+        most = Math.max(most, this.backdropLevel(b, now) * (1 - claimed))
+      }
+    }
+    return most
+  }
+
+  /** How lit a memory is by the backdrops it is part of, 0..1. */
+  litLevel(id: string, now: number): number {
+    let most = 0
+    for (const b of this.backdrops) most = Math.max(most, this.litIn(b, id, now))
+    return most
+  }
+
+  /**
+   * The same, for one backdrop. Its light goes as a newer one comes up: two sets
+   * lit at once would not show which memories belong together.
+   */
+  litIn(b: Backdrop, id: string, now: number): number {
+    const litAt = b.litAt.get(id)
+    if (litAt === undefined) return 0
+    const t = b.released ? b.released.lit : this.timeFor(b.group, now)
+    let level = this.backdropLevel(b, now) * clamp01((t - litAt) / LIT_RISE_MS)
+    for (let i = this.backdrops.indexOf(b) + 1; i < this.backdrops.length && level > 0; i++) {
+      level *= 1 - this.backdropLevel(this.backdrops[i], now)
+    }
+    return level
+  }
+
+  /**
    * Current activation of a node, 0..MAX_LEVEL. Expired fires are pruned as a
    * side effect, so a node the renderer keeps asking about cleans itself up.
    */
@@ -264,6 +388,13 @@ class ActivityBus {
       }
       this.pulses.length = w
     }
+    if (this.backdrops.length > 0) {
+      this.backdrops = this.backdrops.filter((b) =>
+        b.released
+          ? now - b.released.at < BACKDROP_CANCEL_MS
+          : this.timeFor(b.group, now) - b.until < BACKDROP_OUT_MS,
+      )
+    }
     if (this.fireCount > 0) {
       this.fires.forEach((list, id) => this.pruneList(id, list, now))
     }
@@ -274,10 +405,21 @@ class ActivityBus {
    * that have not started yet. A node that is already lit is left to fade out
    * on its own — cutting it would snap the scene dark in a single frame. The
    * exception is a node `cut` picks: one that must not stay lit, because a
-   * filter just took it out of the light.
+   * filter just took it out of the light. Its backdrop goes with it, unless
+   * `cut` leaves some of its memories lit.
    */
   cancelGroup(group: string, cut?: (id: string) => boolean): void {
-    const now = this.timeFor(group, performance.now())
+    const realNow = performance.now()
+    const now = this.timeFor(group, realNow)
+    this.backdrops = this.backdrops.filter((b) => {
+      if (b.group !== group || b.released) return true
+      const from = this.backdropLevel(b, realNow)
+      if (from <= 0) return false // still waiting its turn, or over
+      const stays = Array.from(b.litAt).filter(([id, at]) => at <= now && !cut?.(id))
+      if (stays.length < b.litAt.size) b.litAt = new Map(stays)
+      if (!cut || stays.length === 0) b.released = { at: realNow, from, lit: now }
+      return true
+    })
     this.pulses = this.pulses.filter((p) => p.group !== group)
     this.fires.forEach((list, id) => {
       let w = 0
@@ -288,12 +430,14 @@ class ActivityBus {
       list.length = w
       if (w === 0) this.fires.delete(id)
     })
+    this.notify()
   }
 
   clear(): void {
     this.fires.clear()
     this.fireCount = 0
     this.pulses = []
+    this.backdrops = []
   }
 
   /** Called on every new fire/pulse — used to wake an on-demand render loop. */

@@ -45,9 +45,21 @@ at something else.
 under the max-importance filter, inside the time travel window, matching the tag
 filter.
 
+**The rest steps back.** While they flash, everything else dims to about a fifth of
+its light: other memories, the web of links and the cluster haze. It holds for
+1.5 s after the last flash, then eases back. The results stay as bright as search
+matches meanwhile. Added after the first try on a real store, where a flash of 4
+memories among 2,000 was easy to miss. With no result in view nothing dims.
+
+**Links between results light up.** A link that joins two of the results glows once
+both of its ends are lit, in its own colour. Only links that are drawn, so the
+relationship toggles and filters apply. It glows in place and nothing travels
+along it: it says two results are linked, not that the recall went that way.
+
 **The user's focus wins.** While there is a search, a selected memory, a path (or
 one being picked) or an opened recall, a live recall is listed and does not
-flash. Taking up one of those stops the part of a flash that has not started.
+flash. Taking up one of those stops the part of a flash that has not started, and
+the dim goes with it in a quarter of a second.
 
 **"Just now" means just now.** A recall that arrived during a pause, or while an
 overview was loading, is listed and never flashes afterwards.
@@ -89,7 +101,10 @@ recall was closed or the overview was replaced meanwhile.
 - `hooks/useLiveActivity.ts`: a `memory.recall` case, given one value by `App`:
   the ids that may flash, or null while the user's focus is elsewhere.
 - `lib/activity.ts`: recall flashes are their own group, `LIVE_RECALL_GROUP`, so
-  they can be stopped without stopping a store or a link. Pause holds both.
+  they can be stopped without stopping a store or a link. Pause holds both. The
+  dim is a `Backdrop` on the same bus, read once per frame. Putting the results in
+  the search spotlight instead would re-render the canvas and recolour every link
+  twice per recall, and would bring up labels with memory text.
 - `hooks/useOpenRecall.ts` and `components/RecallCaption.tsx`: the opened recall.
 - `GraphCanvas`: the spotlight no longer depends on there being a search term. It
   follows the set of matching ids, which is empty without a search or a recall.
@@ -97,14 +112,16 @@ recall was closed or the overview was replaced meanwhile.
 ## Calls made while building
 
 1. Recalls play one after another, never on top of each other: two at once would
-   not show which memories belong together. One that would have to wait more than
-   2 s is listed only.
+   not show which memories belong together. The next one's dim comes up before the
+   last one's goes, so the scene does not pump. One that would have to wait more
+   than 3 s is listed only.
 2. "In the order returned", not "in rank order". A recall can be sorted by time and
    the event does not say so.
 3. Loading has no Undo. It is an `append`, like a live arrival. `expand` would
    offer one, but it names a single centre memory. For the same reason it retires
    the Undo of the expansion before it.
-4. An opened recall counts as the user's focus, so other recalls do not flash
+4. A store or a link that happens during a dim still shows at full strength.
+5. An opened recall counts as the user's focus, so other recalls do not flash
    over it.
 
 ## Known limits

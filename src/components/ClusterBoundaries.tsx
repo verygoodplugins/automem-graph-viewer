@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, useEffect } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import type { Cluster } from "@/hooks/useClusterDetection";
+import { activity } from "@/lib/activity";
 
 interface ClusterBoundariesProps {
   clusters: Cluster[];
@@ -61,7 +62,9 @@ function ClusterBoundary({
     if (materialRef.current) {
       const diff = effectiveTarget - currentOpacityRef.current;
       currentOpacityRef.current += diff * Math.min(1, delta * FADE_SPEED);
-      materialRef.current.opacity = currentOpacityRef.current;
+      // Additive, so it has to all but go when a live recall dims the scene.
+      materialRef.current.opacity =
+        currentOpacityRef.current * (1 - 0.9 * activity.recede(performance.now()));
     }
   });
 
