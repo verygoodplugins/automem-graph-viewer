@@ -1,6 +1,7 @@
 /**
- * Shared rules for the shortcuts bound on `window`. Every such listener goes
- * through these, so one key press never does two things.
+ * Shared rules for the app shortcuts bound on `window`: App's own, node and
+ * camera navigation, and time travel. The search box, tag cloud and help overlay
+ * still handle their own keys.
  */
 
 /** The help overlay (or any later modal dialog) is up. */

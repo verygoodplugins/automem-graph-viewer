@@ -760,8 +760,17 @@ function Scene({
       groupRef.current.position.set(0, 0, 0);
       groupRef.current.rotation.set(0, 0, 0);
     }
-    if (controlsRef.current) {
-      controlsRef.current.reset();
+    // The graph may still be coasting after a hand let go of it.
+    grabVelocityRef.current.set(0, 0, 0);
+    inertiaActiveRef.current = false;
+    const controls = controlsRef.current;
+    if (controls) {
+      // reset() keeps the glide left over from a drag, which would then carry the
+      // camera away from home again. An update without damping uses it up first.
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = true;
+      controls.reset();
     }
   }, []);
 
