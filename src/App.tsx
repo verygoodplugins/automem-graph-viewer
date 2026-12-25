@@ -1,10 +1,11 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
-import { Keyboard, Settings } from 'lucide-react'
+import { Keyboard, Radio, Settings } from 'lucide-react'
 
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from 'react-resizable-panels'
 import { useQueryClient } from '@tanstack/react-query'
 import { useGraphSnapshot, useGraphNeighbors, useGraphStats, useRecall } from './hooks/useGraphData'
 import { useExpandableGraph } from './hooks/useExpandableGraph'
+import { activity, pulsePath, rippleFrom } from './lib/activity'
 import { normalizeNode } from './lib/normalizeNode'
 import { getDefaultHandBridgeUrl } from './lib/handBridge'
 import {
@@ -29,6 +30,8 @@ import { PathfindingOverlay } from './components/PathfindingOverlay'
 import { TimelineBar } from './components/TimelineBar'
 import { TagCloud } from './components/TagCloud'
 import { KeyboardShortcutsHelp } from './components/KeyboardShortcutsHelp'
+import { LiveActivityPanel } from './components/LiveActivityPanel'
+import { Legend } from './components/Legend'
 import { usePersistentState } from './hooks/usePersistentState'
 import { useHandLockAndGrab } from './hooks/useHandLockAndGrab'
 import { useHandRecording, downloadRecording, listSavedRecordings, loadRecordingFromStorage } from './hooks/useHandRecording'
@@ -141,6 +144,11 @@ export default function App() {
   const [gestureControlEnabled, setGestureControlEnabled] = useState(false)
   const [debugOverlayVisible, setDebugOverlayVisible] = useState(false)
   const [performanceMode, setPerformanceMode] = useState(false)
+  // Live activity (the server's event stream). On by default. The stream and
+  // the ticker's own state (pause, reveal text, collapse) live in
+  // LiveActivityPanel, so a stream event never re-renders this component.
+  const [liveEnabled, setLiveEnabled] = usePersistentState('automem_live_enabled', true)
+  const [legendOpen, setLegendOpen] = usePersistentState('automem_legend_open', true)
   const [settingsPanelOpen, setSettingsPanelOpen] = useState(false)
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false)
   const [statusMessage, setStatusMessage] = useState<{
@@ -755,12 +763,23 @@ export default function App() {
   // expansion — all neighbor nodes already in view, new connections discovered
   // — announces itself too instead of merging silently.
   const prevLastExpansionRef = useRef(graph.lastExpansion)
+  const undoToastTextRef = useRef<string | null>(null)
   const { undoLastExpansion } = graph
   useEffect(() => {
     const last = graph.lastExpansion
     if (last === prevLastExpansionRef.current) return
     prevLastExpansionRef.current = last
-    if (!last) return // reset/undo cleared it — nothing to announce
+    if (!last) {
+      // Reset, undo, or a live arrival retired the undo (see `append` in
+      // useExpandableGraph). Nothing to announce, and an Undo button still on
+      // screen would now do nothing: take the toast down with it.
+      const stale = undoToastTextRef.current
+      undoToastTextRef.current = null
+      if (stale !== null) {
+        setStatusMessage((prev) => (prev?.action && prev.text === stale ? null : prev))
+      }
+      return
+    }
     const nodeCount = last.nodeIds.length
     const edgeCount = last.edgeIds.length
     if (nodeCount === 0 && edgeCount === 0) return
@@ -773,9 +792,13 @@ export default function App() {
         ? `+${nodeCount} ${nodeCount === 1 ? 'memory' : 'memories'} connected to ${title}`
         : `+${edgeCount} new ${edgeCount === 1 ? 'connection' : 'connections'} to ${title}`
     const removedIds = new Set(last.nodeIds)
+    undoToastTextRef.current = message
     showStatus(message, {
       actionLabel: 'Undo',
       onAction: () => {
+        // Only if this expansion is still the undoable one. Otherwise the
+        // undo is a no-op and nothing was removed.
+        if (prevLastExpansionRef.current !== last) return
         undoLastExpansion()
         // Don't leave a removed node selected — it no longer exists in view.
         setSelectedNode((prev) => (prev && removedIds.has(prev.id) ? null : prev))
@@ -936,6 +959,96 @@ export default function App() {
     }
   }, [tagCloud.hasActiveFilter, reheatFn])
 
+  // --- Live pulse ---------------------------------------------------------
+  // Three things drive the activity bus (lib/activity): the server's event
+  // stream (LiveActivityPanel), a hop ripple when a memory is selected, and a
+  // pulse down a found path. GraphCanvas only reads the bus; nothing here
+  // re-renders the scene.
+
+  // A ticker row may only select a memory that is actually drawn: in view,
+  // and not hidden by time travel.
+  const timeTravelVisible = timeTravel.isActive ? timeTravel.visibleNodes : null
+  const tickerSelectableIds = useMemo(() => {
+    if (!timeTravelVisible) return visibleNodeIds
+    const shown = new Set<string>()
+    visibleNodeIds.forEach((id) => {
+      if (timeTravelVisible.has(id)) shown.add(id)
+    })
+    return shown
+  }, [visibleNodeIds, timeTravelVisible])
+
+  const handleActivitySelect = useCallback(
+    (id: string) => {
+      // Gentle re-target, like a direct click. The search-result "fly in and
+      // frame" is far too close for a memory that only just landed.
+      const node = nodesRef.current.find((n) => n.id === id)
+      if (node) handleNodeSelect(node)
+    },
+    [handleNodeSelect],
+  )
+
+  // prefers-reduced-motion: no travelling dots, no swell. Activity still shows
+  // as a soft fade on the memory itself.
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const sync = () => {
+      activity.reducedMotion = query.matches
+    }
+    sync()
+    query.addEventListener('change', sync)
+    return () => query.removeEventListener('change', sync)
+  }, [])
+
+  // Hop ripple: selecting a memory sends a wave out along the links that are
+  // actually drawn (same visibility rules as the edge renderer), one hop at a
+  // time. The caption says what it is: the graph neighbourhood. Recall does not
+  // work like this, and nothing on screen may suggest it does.
+  const rippleScope = useRef({
+    edges: filteredEdges,
+    relationshipVisibility,
+    timeVisible: timeTravel.isActive ? timeTravel.visibleNodes : null,
+    tagVisible: tagCloud.hasActiveFilter ? tagCloud.filteredNodeIds : null,
+  })
+  rippleScope.current = {
+    edges: filteredEdges,
+    relationshipVisibility,
+    timeVisible: timeTravel.isActive ? timeTravel.visibleNodes : null,
+    tagVisible: tagCloud.hasActiveFilter ? tagCloud.filteredNodeIds : null,
+  }
+  const [rippleHops, setRippleHops] = useState<number[] | null>(null)
+  const selectedId = selectedNode?.id ?? null
+  useEffect(() => {
+    if (!selectedId) {
+      activity.cancelGroup('ripple')
+      setRippleHops(null)
+      return
+    }
+    const { edges: scopeEdges, relationshipVisibility: shown, timeVisible, tagVisible } =
+      rippleScope.current
+    const drawn = scopeEdges.filter((e) => {
+      if (shown[e.type] === false) return false
+      if (timeVisible && !(timeVisible.has(e.source) && timeVisible.has(e.target))) return false
+      // The edge renderer keeps a link if EITHER end matches the tag filter.
+      if (tagVisible && !tagVisible.has(e.source) && !tagVisible.has(e.target)) return false
+      return true
+    })
+    const { hops, durationMs } = rippleFrom(selectedId, drawn)
+    setRippleHops(hops.length > 0 ? hops : null)
+    const timer = window.setTimeout(() => setRippleHops(null), durationMs + 2500)
+    return () => window.clearTimeout(timer)
+  }, [selectedId])
+
+  // Found path: one pulse runs it from source to target, so the direction of
+  // the trace is visible. Re-runs when the user steps to an alternative path.
+  const pathKey = pathfinding.currentPath?.path.map((step) => step.nodeId).join('\n') ?? ''
+  useEffect(() => {
+    if (!pathKey) {
+      activity.cancelGroup('path')
+      return
+    }
+    pulsePath(pathKey.split('\n'))
+  }, [pathKey])
+
   if (!isAuthenticated) {
     return <TokenPrompt onSubmit={setToken} />
   }
@@ -986,6 +1099,23 @@ export default function App() {
           clientVisibleCount={tagVisibleNodeCount}
           hasClientFilter={tagCloud.hasActiveFilter}
         />
+
+        {/* Live activity toggle */}
+        <button
+          onClick={() => setLiveEnabled(!liveEnabled)}
+          className={`
+            inline-flex items-center justify-center h-9 w-9 rounded-lg transition-all duration-200
+            ${liveEnabled
+              ? 'bg-surface-2 text-accent shadow-elev-focus'
+              : 'bg-white/5 hover:bg-white/10 text-ink-3 hover:text-ink'
+            }
+          `}
+          title={liveEnabled ? 'Live activity ON. Click to stop following the store' : 'Follow the store live: new memories and links appear as they happen'}
+          aria-label="Toggle live activity"
+          aria-pressed={liveEnabled}
+        >
+          <Radio className="w-5 h-5" />
+        </button>
 
         {/* Performance Mode Toggle */}
         <button
@@ -1265,6 +1395,46 @@ export default function App() {
                 tagFilteredNodeIds={tagCloud.filteredNodeIds}
                 hasTagFilter={tagCloud.hasActiveFilter}
               />
+
+              {/* Overlay row along the top of the canvas. Left: the live
+                  activity ticker, then the hop-ripple caption. Right: the
+                  legend, which wraps underneath when the canvas is too narrow
+                  for both (inspector open on a small window). */}
+              <div className="absolute top-4 left-4 right-4 z-40 flex flex-wrap items-start gap-2 pointer-events-none">
+              <div className="flex flex-col items-start gap-2 max-w-full pointer-events-none [&>*]:pointer-events-auto">
+              {liveEnabled && (
+                <LiveActivityPanel
+                  graph={graph}
+                  snapshotKey={data}
+                  minImportance={filters.importanceRange[0]}
+                  types={filters.types}
+                  selectableIds={tickerSelectableIds}
+                  onSelectNode={handleActivitySelect}
+                />
+              )}
+
+              {/* Hop-ripple caption (while a ripple plays) */}
+              {rippleHops && (
+                <div
+                  className="glass rounded-pill shadow-elev-2 px-3 h-8 flex items-center gap-2 text-xs whitespace-nowrap"
+                  title="Memories reached by following the links in view, one hop at a time. This is the graph neighbourhood. It is not how recall ranks results."
+                  role="status"
+                >
+                  <span className="text-ink">Links from here</span>
+                  {rippleHops.map((count, i) => (
+                    <span key={i} className="text-ink-3 tabular-nums">
+                      hop {i + 1}: <span className="text-ink-2">{count.toLocaleString()}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+              </div>
+
+              {/* Legend (top-right) */}
+              <div className="ml-auto max-w-full pointer-events-auto">
+                <Legend open={legendOpen} onToggle={() => setLegendOpen((o) => !o)} />
+              </div>
+              </div>
 
               {/* 2D Hand Overlay (on top of canvas, life-size) */}
               <Hand2DOverlay

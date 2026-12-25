@@ -62,19 +62,46 @@ interface NodeFocusState {
 const SELECTION_DEPTH_OPACITY = [1.0, 1.0, 0.7, 0.4];
 const SELECTION_DEFAULT_OPACITY = 0.15;
 
-// Importance halo: scale a default node's emissive brightness by its importance
-// so the bloom pass blooms high-importance memories into glowing halos. The node
-// material renders `emissive * vColor`, so a brighter per-instance color = a
-// brighter core = more bloom. importance 1 -> 1.7x (clears bloom threshold), 0 -> 1x.
-const IMPORTANCE_GLOW = 0.7;
+// Glow grammar: LIGHT MEANS IMPORTANT OR ACTIVE — nothing else.
+//
+// The node material renders `emissive * vColor`, so a brighter per-instance
+// color = a brighter core = more bloom. Resting brightness is a function of
+// importance alone, on a squared curve so the two ends separate: an everyday
+// memory sits matte and BELOW the bloom threshold (hue without glow), a
+// high-importance one clears it and reads as a star. importance 0 -> 0.6x,
+// 0.5 -> ~0.93x, 0.8 -> ~1.43x, 1 -> 1.9x.
+//
+// Anything brighter than that is either transient ACTIVITY from the bus in
+// lib/activity.ts (a click's ripple, a found path, a live store/link) or an
+// interaction highlight that lasts as long as the interaction does (hover,
+// selection, path, search spotlight, arrival). Hue never decides what glows,
+// and there is no ambient "recent" shimmer — recency is shown by the node
+// actually firing when it is stored.
+const RESTING_BRIGHTNESS_FLOOR = 0.6;
+const RESTING_BRIGHTNESS_GAIN = 1.3;
+function restingBrightness(importance: number): number {
+  const i = importance > 1 ? 1 : importance > 0 ? importance : 0;
+  return RESTING_BRIGHTNESS_FLOOR + RESTING_BRIGHTNESS_GAIN * i * i;
+}
+
+// Activity flash on a node (see lib/activity.ts for the envelope). The flash is
+// mostly LIGHT — a hot, near-white core well past the bloom threshold — with a
+// small swell so it also reads in performance mode, where there is no bloom.
+const FIRE_GLOW = 2.6;
+const FIRE_WHITEN = 0.45;
+const FIRE_SWELL = 0.35;
+// Ceiling on a node's per-channel brightness once every boost has stacked.
+const MAX_NODE_GLOW = 6;
+// Path / tag-filter dimming, relative to RESTING_BRIGHTNESS_FLOOR.
+const DIMMED_BRIGHTNESS = RESTING_BRIGHTNESS_FLOOR * 0.5;
 
 // Curved edges: tessellate each link into a shallow arc instead of a straight
 // segment, and modulate brightness by relationship strength. EDGE_SEGMENTS sub-
-// segments per edge -> EDGE_SEGMENTS*2 lineSegments vertices; EDGE_BOW is the arc
-// depth as a fraction of edge length (bowed radially outward from the origin).
+// segments per edge -> EDGE_SEGMENTS*2 lineSegments vertices. The arc itself
+// (control point, bow depth) lives in lib/edgeArc.ts so the activity pulses that
+// travel along edges sample the exact curve drawn here.
 const EDGE_SEGMENTS = 6;
 const EDGE_VERTS = EDGE_SEGMENTS * 2;
-const EDGE_BOW = 0.12;
 
 import {
   SelectionHighlight,
@@ -86,6 +113,9 @@ import { TRACE_START, TRACE_END, TRACE_PATH } from "../lib/palette";
 import { matchesSearch } from "../lib/searchMatch";
 import { getDefaultHandBridgeUrl } from "../lib/handBridge";
 import { EdgeParticles } from "./EdgeParticles";
+import { ActivityPulses } from "./ActivityPulses";
+import { edgeControlPoint, edgePairKey } from "../lib/edgeArc";
+import { activity } from "../lib/activity";
 import { MiniMap } from "./MiniMap";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 
@@ -587,6 +617,44 @@ function Scene({
   // override to apply. We only need the animated positions and the id→index map.
   const { currentPositions: animPositions, nodeIdToIdx } =
     usePositionInterpolation(layoutNodes, { lerpSpeed: 5, layoutTick });
+
+  // Which node pairs have an edge ON SCREEN right now — the same three rules
+  // BatchedEdges applies (relationship toggle, time travel, tag filter; keep
+  // them in step). Activity pulses consult this at draw time, so a dot never
+  // travels along a link the user has hidden, whoever fired it.
+  const drawnPairs = useMemo(() => {
+    const pairs = new Set<string>();
+    for (const edge of edges) {
+      if (
+        edge.type in relationshipVisibility &&
+        !relationshipVisibility[edge.type as keyof typeof relationshipVisibility]
+      )
+        continue;
+      if (timeTravelActive && timeTravelVisibleNodes) {
+        if (
+          !timeTravelVisibleNodes.has(edge.source) ||
+          !timeTravelVisibleNodes.has(edge.target)
+        )
+          continue;
+      }
+      if (hasTagFilter && tagFilteredNodeIds) {
+        if (
+          !tagFilteredNodeIds.has(edge.source) &&
+          !tagFilteredNodeIds.has(edge.target)
+        )
+          continue;
+      }
+      pairs.add(edgePairKey(edge.source, edge.target));
+    }
+    return pairs;
+  }, [
+    edges,
+    relationshipVisibility,
+    timeTravelActive,
+    timeTravelVisibleNodes,
+    hasTagFilter,
+    tagFilteredNodeIds,
+  ]);
 
   // Display clusters: hull + label centroid/radius recomputed from where the
   // force-anchored members ACTUALLY settled, not from the deterministic anchor.
@@ -1431,6 +1499,14 @@ function Scene({
           nodeIdToIdx={nodeIdToIdx}
         />
 
+        {/* Activity pulses — travelling dots for ripples, paths and live events */}
+        <ActivityPulses
+          nodes={layoutNodes}
+          animatedPositions={animPositions}
+          nodeIdToIdx={nodeIdToIdx}
+          drawnPairs={drawnPairs}
+        />
+
         {/* Instanced nodes - single draw call for all nodes */}
         <InstancedNodes
           nodes={layoutNodes}
@@ -1739,6 +1815,7 @@ function BatchedEdges({
   // Scratch arc points (EDGE_SEGMENTS+1 points × 3 floats), reused per edge so
   // the per-frame curve sampling allocates nothing.
   const arcPtsRef = useRef(new Float32Array((EDGE_SEGMENTS + 1) * 3));
+  const ctrlRef = useRef(new Float32Array(3));
 
   // Update edge positions and colors from animated positions each frame. Each
   // edge is sampled as a quadratic bezier (source → outward control → target)
@@ -1754,6 +1831,7 @@ function BatchedEdges({
 
     const posBuf = posBufferRef.current;
     const arc = arcPtsRef.current;
+    const ctrl = ctrlRef.current;
     for (let i = 0; i < edgeIndices.length; i++) {
       const { srcIdx, tgtIdx } = edgeIndices[i];
       const off = i * EDGE_VERTS * 3;
@@ -1771,44 +1849,12 @@ function BatchedEdges({
       const ty = ap[tgtIdx * 3 + 1];
       const tz = ap[tgtIdx * 3 + 2];
 
-      // Midpoint + normalized edge direction.
-      const mx = (sx + tx) * 0.5;
-      const my = (sy + ty) * 0.5;
-      const mz = (sz + tz) * 0.5;
-      let abx = tx - sx;
-      let aby = ty - sy;
-      let abz = tz - sz;
-      const len = Math.hypot(abx, aby, abz) || 1;
-      abx /= len;
-      aby /= len;
-      abz /= len;
-
-      // Bow the arc outward from the origin: the component of the radial
-      // (midpoint) direction perpendicular to the edge. Fall back to a stable
-      // perpendicular when the edge passes through / near the origin.
-      const dot = mx * abx + my * aby + mz * abz;
-      let px = mx - abx * dot;
-      let py = my - aby * dot;
-      let pz = mz - abz * dot;
-      let plen = Math.hypot(px, py, pz);
-      if (plen < 1e-3) {
-        // cross(ab, worldUp)
-        px = -abz;
-        py = 0;
-        pz = abx;
-        plen = Math.hypot(px, py, pz);
-        if (plen < 1e-3) {
-          // edge parallel to up → cross(ab, worldRight)
-          px = 0;
-          py = abz;
-          pz = -aby;
-          plen = Math.hypot(px, py, pz) || 1;
-        }
-      }
-      const bow = EDGE_BOW * len;
-      const cx = mx + (px / plen) * bow;
-      const cy = my + (py / plen) * bow;
-      const cz = mz + (pz / plen) * bow;
+      // Control point of this edge's arc — shared with ActivityPulses so a
+      // pulse always rides the curve that is actually drawn.
+      edgeControlPoint(sx, sy, sz, tx, ty, tz, ctrl);
+      const cx = ctrl[0];
+      const cy = ctrl[1];
+      const cz = ctrl[2];
 
       // Sample the bezier at EDGE_SEGMENTS+1 points.
       for (let p = 0; p <= EDGE_SEGMENTS; p++) {
@@ -2061,20 +2107,23 @@ function InstancedNodes({
   const zOffsetsRef = useRef<Float32Array>(new Float32Array(0));
   const targetZOffsetsRef = useRef<Float32Array>(new Float32Array(0));
 
-  // Resize animation arrays when node count changes
+  // Resize animation arrays when node count changes. The graph is append-only
+  // (indices are stable), so the values of nodes that are still here carry
+  // over: without that, every arrival — and live activity makes them arrive
+  // unprompted — would reset all scales to 1 and all z-offsets to 0, popping
+  // time-travel-hidden nodes back into view and replaying the selection dive.
   useEffect(() => {
     if (scalesRef.current.length !== nodeCount) {
-      scalesRef.current = new Float32Array(nodeCount);
-      targetScalesRef.current = new Float32Array(nodeCount);
-      zOffsetsRef.current = new Float32Array(nodeCount);
-      targetZOffsetsRef.current = new Float32Array(nodeCount);
-      // Initialize scales to 1 and z-offsets to 0
-      for (let i = 0; i < nodeCount; i++) {
-        scalesRef.current[i] = 1;
-        targetScalesRef.current[i] = 1;
-        zOffsetsRef.current[i] = 0;
-        targetZOffsetsRef.current[i] = 0;
-      }
+      const resized = (prev: Float32Array, fill: number) => {
+        const next = new Float32Array(nodeCount);
+        next.fill(fill);
+        next.set(prev.subarray(0, Math.min(prev.length, nodeCount)));
+        return next;
+      };
+      scalesRef.current = resized(scalesRef.current, 1);
+      targetScalesRef.current = resized(targetScalesRef.current, 1);
+      zOffsetsRef.current = resized(zOffsetsRef.current, 0);
+      targetZOffsetsRef.current = resized(targetZOffsetsRef.current, 0);
     }
   }, [nodeCount]);
 
@@ -2103,12 +2152,18 @@ function InstancedNodes({
   // Reused off-focus accent (allocate once, never per-node/per-frame): the
   // cold near-white (--accent) keeps off-focus search matches faintly visible.
   const accentColor = useMemo(() => new THREE.Color("#e8ecf4"), []);
+  const fireWhite = useMemo(() => new THREE.Color(1, 1, 1), []);
 
   // Update instance matrices and colors each frame
   useFrame((_, delta) => {
     if (!meshRef.current) return;
 
     const mesh = meshRef.current;
+    // One clock read and one idle check per frame: when nothing is firing the
+    // per-node activity lookup below is skipped entirely.
+    const frameNow = performance.now();
+    const activityLive = !activity.nodesIdle;
+    const reducedMotion = activity.reducedMotion;
 
     nodes.forEach((node, i) => {
       const isSelected = selectedNode?.id === node.id;
@@ -2167,12 +2222,17 @@ function InstancedNodes({
       }
       targetScalesRef.current[i] = targetScale;
 
-      // Smooth scale animation
-      const currentScale = scalesRef.current[i] || 1;
+      // Smooth scale animation. `??`, not `||`: a node hidden by time travel
+      // sits at exactly 0 (the clamp below lands on it), and reading that 0 as
+      // "missing" restarted it from full size on the next frame (issue #34).
+      const currentScale = scalesRef.current[i] ?? 1;
+      // Factors are clamped to 1: in performance mode the first frame after an
+      // idle stretch has a `delta` of whole seconds, and an unclamped lerp
+      // would overshoot the target many times over for that frame.
       const newScale = THREE.MathUtils.lerp(
         currentScale,
         targetScale,
-        delta * 10,
+        Math.min(1, delta * 10),
       );
       scalesRef.current[i] = newScale;
 
@@ -2189,11 +2249,11 @@ function InstancedNodes({
       targetZOffsetsRef.current[i] = targetZOffset;
 
       // Smooth z-offset animation (slightly slower for dramatic effect)
-      const currentZOffset = zOffsetsRef.current[i] || 0;
+      const currentZOffset = zOffsetsRef.current[i] ?? 0;
       const newZOffset = THREE.MathUtils.lerp(
         currentZOffset,
         targetZOffset,
-        delta * 6,
+        Math.min(1, delta * 6),
       );
       zOffsetsRef.current[i] = newZOffset;
 
@@ -2234,6 +2294,12 @@ function InstancedNodes({
         }
       }
 
+      // Activity: how hard this memory is firing right now (0 when idle).
+      const fire = activityLive ? activity.nodeLevel(node.id, frameNow) : 0;
+      if (fire > 0 && !reducedMotion && isVisibleInTimeTravel) {
+        finalScale *= 1 + FIRE_SWELL * fire;
+      }
+
       // Keep off-focus search matches readable as markers (not specks) in detail view.
       if (isOffFocusMatch) {
         finalScale = Math.max(finalScale, newScale * 1.1);
@@ -2272,8 +2338,10 @@ function InstancedNodes({
           // punches in the edge web behind translucent spheres.
           tempColor.multiplyScalar(0.15);
         } else {
-          // Path / tag-filter dimming keeps its softer treatment.
-          tempColor.multiplyScalar(0.5);
+          // Path / tag-filter dimming keeps its softer treatment. Half the
+          // resting FLOOR, so even the least important undimmed node is twice
+          // as bright as a dimmed one.
+          tempColor.multiplyScalar(DIMMED_BRIGHTNESS);
         }
       } else if (
         isSelected ||
@@ -2285,29 +2353,15 @@ function InstancedNodes({
         // extra push so they cross the bloom threshold and visibly glow.
         let brightenFactor = isInPath ? 1.3 : 1.2;
         if (spotlightActive && isSearchMatch) brightenFactor = 2.0;
-        tempColor.multiplyScalar(brightenFactor);
+        // Never below the node's own resting light: hovering or selecting an
+        // important memory must not make it dimmer.
+        tempColor.multiplyScalar(
+          Math.max(brightenFactor, restingBrightness(node.importance)),
+        );
       } else {
-        // Importance halo: brighter cores for important memories so bloom blooms
-        // them into glowing halos — turns "what matters" into visible bright stars.
-        if (node.importance > 0) {
-          tempColor.multiplyScalar(1 + node.importance * IMPORTANCE_GLOW);
-        }
-        // Recent nodes glow brighter - subtle pulsing brightness
-        const nodeTimestamp = node.timestamp
-          ? new Date(node.timestamp).getTime()
-          : 0;
-        const daysSinceCreation =
-          (Date.now() - nodeTimestamp) / (1000 * 60 * 60 * 24);
-        if (daysSinceCreation < 7) {
-          // Nodes within last 7 days get a subtle brightness boost
-          const recentnessFactor = 1 - daysSinceCreation / 7; // 1 for brand new, 0 for 7 days old
-          const glowPulse =
-            1 +
-            Math.sin(performance.now() * 0.002 + nodePhase) *
-              0.1 *
-              recentnessFactor;
-          tempColor.multiplyScalar(1 + recentnessFactor * 0.15 * glowPulse);
-        }
+        // Resting light = importance, nothing else (see the glow grammar note
+        // at the top of this file).
+        tempColor.multiplyScalar(restingBrightness(node.importance));
       }
       // Apply focus mode opacity (but don't dim path nodes)
       if (!isInPath) {
@@ -2323,6 +2377,19 @@ function InstancedNodes({
       // as new even under selection-focus dimming.
       if (arrivalGlow > 1) {
         tempColor.multiplyScalar(arrivalGlow);
+      }
+      // Activity flash, last for the same reason: a memory that just fired must
+      // read as lit whatever else is dimming it. Hot core (toward white) plus a
+      // brightness push that clears the bloom threshold.
+      if (fire > 0) {
+        tempColor.lerp(fireWhite, Math.min(0.7, FIRE_WHITEN * fire));
+        tempColor.multiplyScalar(1 + FIRE_GLOW * fire);
+      }
+      // The boosts above multiply (arrival × resting × fire); cap the result
+      // so a birth can't hand the bloom pass a 14x-overbright core.
+      if (fire > 0 || arrivalGlow > 1) {
+        const peak = Math.max(tempColor.r, tempColor.g, tempColor.b);
+        if (peak > MAX_NODE_GLOW) tempColor.multiplyScalar(MAX_NODE_GLOW / peak);
       }
       mesh.setColorAt(i, tempColor);
     });

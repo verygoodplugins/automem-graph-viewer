@@ -7,7 +7,7 @@ This file provides guidance to coding agents when working with code in this repo
 ## Commands
 
 ```bash
-npm run dev          # Vite dev server on :5173 (proxies /graph, /recall, /memory, /health to :8001)
+npm run dev          # Vite dev server on :5173 (proxies /graph, /recall, /memory, /stream, /health to :8001)
 npm run dev:all      # Dev server + iPhone hand-tracking bridge together (scripts/dev-all.mjs)
 npm run build        # typecheck + Vite build → dist/
 npm run start        # Serve dist/ via server.mjs on :3000
@@ -23,17 +23,18 @@ There is no test runner — `lint` + `typecheck` (both part of `build`) are the 
 
 **Stack:** React 18 + TypeScript + Vite SPA. Three.js/R3F for 3D rendering. TanStack Query for data fetching. Tailwind + Radix UI for UI. d3-force-3d for physics simulation.
 
-**Backend dependency:** The app calls a separate AutoMem API (default `http://localhost:8001` in dev). All API calls go through `src/api/client.ts` which reads auth from `localStorage.getItem('automem_token')` or URL params (`?token=`, `#token=`). The `TokenPrompt` component gates the whole app until a token is stored. Endpoints used: `GET /graph/snapshot`, `GET /graph/neighbors/{id}`, `GET /graph/stats`, `GET|PATCH /memory/{id}`, `GET /health`.
+**Backend dependency:** The app calls a separate AutoMem API (default `http://localhost:8001` in dev). All API calls go through `src/api/client.ts` which reads auth from `localStorage.getItem('automem_token')` or URL params (`?token=`, `#token=`). The `TokenPrompt` component gates the whole app until a token is stored. Endpoints used: `GET /graph/snapshot`, `GET /graph/neighbors/{id}`, `GET /graph/stats`, `GET|PATCH /memory/{id}`, `GET /recall`, `GET /stream` (Server-Sent Events), `GET /health`.
 
 **Two deployment modes:**
 - Standalone: served at root `/`, token entered via UI
 - Embedded: served under `/viewer/` on the AutoMem API origin, token passed via URL hash `#token=xxx`
 
 **Completeness model — focus-and-expand (the central data decision):**
-A store can hold 10k–50k memories, but the server hard-caps `/graph/snapshot` at **2,000 rows** (`min(limit, 2000)`), and the physics simulation runs on the main thread (the scaling wall around 2k+ nodes). So the app does **not** try to load everything. Instead:
+A store can hold 10k–50k memories, and the physics simulation runs on the main thread (the scaling wall around 2k+ nodes). The server will return up to 50,000 rows from `/graph/snapshot` (and treats `limit=0` as "everything"), so the ceiling is **client-side**: `MAX_SNAPSHOT = 2000` in `src/api/client.ts`, overridable with `?cap=` or `localStorage.automem_snapshot_cap`. So the app does **not** try to load everything. Instead:
 1. `useGraphSnapshot` (TanStack Query) fetches a bounded **overview** snapshot.
 2. `useExpandableGraph` is a reducer holding a **live, growing in-memory graph** layered on top of that immutable snapshot. Clicking/searching a node fetches its neighborhood via `/graph/neighbors/{id}` and **merges** it in. Completeness comes from reachability-by-exploration, not from one giant load.
-3. Invariants of that reducer (violating them teleports or collapses the graph): **append-only** — existing node array indices never move (`usePositionInterpolation` keys its Float32 buffers by index and *snaps* on count change); **dedupe by id**; **reset on snapshot-identity change** (new overview size/filter collapses expansions back to the overview — a documented v1 limitation); **every merged node is normalized** to a full snapshot shape so a NaN importance/undefined radius can't poison `forceCollide` / seed math / time-travel scans.
+3. `useLiveActivity` feeds the same reducer from the server's activity stream through its `append` action: a memory stored while you watch is fetched as a full record and appended, and new links are appended as edges. `append` is never undoable and clears a pending expansion undo (it lengthens the tail, so removing that expansion would no longer be a suffix removal). Live growth is bounded (see the spec).
+4. Invariants of that reducer (violating them teleports or collapses the graph): **append-only** — existing node array indices never move (`usePositionInterpolation` keys its Float32 buffers by index and *snaps* on count change); **dedupe by id**; **reset on snapshot-identity change** (new overview size/filter collapses expansions back to the overview — a documented v1 limitation); **every merged node is normalized** to a full snapshot shape so a NaN importance/undefined radius can't poison `forceCollide` / seed math / time-travel scans.
 
 Design rationale lives in `docs/superpowers/specs/`.
 
@@ -42,10 +43,24 @@ Design rationale lives in `docs/superpowers/specs/`.
 2. `useForceLayout` runs the d3-force-3d simulation, mutating node x/y/z **in place**; call `reheat()` to restart it.
 3. `GraphCanvas` renders the positioned nodes/edges with R3F (`@react-three/fiber`) plus postprocessing bloom/vignette.
 
+**Activity and the glow grammar:**
+Light means *important or active*, nothing else. Resting brightness is a function of importance only (`restingBrightness` in `GraphCanvas.tsx`); anything brighter is either a transient flash from the activity bus or an interaction highlight that lasts as long as the interaction (hover, selection, path, search spotlight, arrival). Do not spend brightness on anything else (recency, hue, decoration) without also changing `Legend.tsx`, which is the written form of that rule.
+- `src/lib/activity.ts` is a module singleton holding node fires (fast attack, slow decay) and one-way edge pulses. Event sources write to it; the render loop reads it once per frame. Nothing about an individual event goes through React state.
+- Three sources drive it: the click ripple and the found-path pulse (both in `App.tsx`), and the live stream (`useLiveActivity`).
+- `ActivityPulses` draws the travelling dots and samples the same curve as `BatchedEdges` through `lib/edgeArc.ts`. Change the edge curve in that one place.
+- A dot is only drawn along an edge that is drawn. `Scene` builds `drawnPairs` with the same visibility rules `BatchedEdges` uses (relationship toggle, time travel, tag filter). Change those rules in both places.
+- The stream (`src/api/stream.ts`) is a `fetch` body reader, not `EventSource`, so the token stays in the `X-API-Key` header. It has no event ids and no replay: treat it as a live view, never as a log to reconcile state from.
+- The stream is owned by `LiveActivityPanel`, not `App`: ticker state changes several times a second on a busy store and must not re-render the canvas tree. The connection stays open across overview reloads; scene changes wait until the reducer holds the new graph.
+- Pause freezes the ticker and the scene. Memory text in the ticker is masked by default and the reveal is session-only (never persisted).
+- `memory.recall` events carry no result ids, so a recall appears in the ticker only. The hop ripple is graph reachability, not a picture of how recall works; keep its caption honest.
+
 **Key component / hook roles:**
 - `App.tsx` — root state owner (~1k lines); all filter/force/display config and the gesture toggle live here and pass down
 - `GraphCanvas` — the Three.js scene; exposes `onReheatReady` and `onResetViewReady` callbacks to give the parent imperative handles
 - `useExpandableGraph` — the append-only in-memory graph that merges expanded neighborhoods (see invariants above)
+- `useLiveActivity` — subscribes to `/stream`, turns events into ticker rows, appends new memories/links, and fires the activity bus
+- `LiveActivityPanel` — mounts `useLiveActivity` and the ticker; owns pause / reveal / collapse state
+- `ActivityTicker` / `Legend` — the live activity overlay (top-left) and the glow-grammar key (top-right)
 - `useForceLayout` — wraps d3-force-3d; mutates node x/y/z in place; `reheat()` restarts the sim
 - `usePositionInterpolation` — index-keyed Float32 position buffers; the reason index stability matters
 - `Inspector` — right-side resizable panel (react-resizable-panels); collapses when `selectedNode` is null
@@ -62,7 +77,7 @@ Copy `.env.example`. Key vars:
 - `VITE_API_TARGET` — backend URL for the dev proxy (default `http://localhost:8001`)
 - `VITE_BASE_PATH` — set to `/viewer/` when deploying as a subpath (e.g. embedded in AutoMem API)
 
-The dev server proxies `/graph`, `/recall`, `/memory`, and `/health` to `VITE_API_TARGET`.
+The dev server proxies `/graph`, `/recall`, `/memory`, `/stream`, and `/health` to `VITE_API_TARGET`.
 
 ## Production Server
 
