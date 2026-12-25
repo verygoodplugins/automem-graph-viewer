@@ -22,7 +22,7 @@ import {
   useEffect,
   useLayoutEffect,
 } from "react";
-import { Canvas, useFrame, useThree, ThreeEvent } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, Text, Billboard, Stars } from "@react-three/drei";
 import { EffectComposer, Bloom, Vignette } from "@react-three/postprocessing";
 import * as THREE from "three";
@@ -1054,19 +1054,43 @@ function Scene({
     rightMetrics,
   } = useHandLockAndGrab(gestureState, gestureControlEnabled);
 
+  // A source that goes silent (phone app closed, webcam unplugged) leaves its
+  // last hand behind, so a hand counts as tracked only while messages keep
+  // coming. Each message is a new gestureState object: remember the one that
+  // was left waiting too long.
+  const HAND_SILENT_MS = 1000;
+  const [silentGesture, setSilentGesture] = useState<GestureState | null>(null);
+  useEffect(() => {
+    if (!gestureControlEnabled || !gestureState.isTracking) return;
+    const timeout = setTimeout(
+      () => setSilentGesture(gestureState),
+      HAND_SILENT_MS,
+    );
+    return () => clearTimeout(timeout);
+  }, [gestureControlEnabled, gestureState]);
+  const handTracked =
+    gestureControlEnabled &&
+    gestureState.isTracking &&
+    gestureState !== silentGesture;
+
   // Clear selection when user holds open palm for ~0.5 seconds
   const clearWasRequestedRef = useRef(false);
   useEffect(() => {
-    if (clearRequested && !clearWasRequestedRef.current && selectedNode) {
+    if (
+      handTracked &&
+      clearRequested &&
+      !clearWasRequestedRef.current &&
+      selectedNode
+    ) {
       onNodeSelect(null);
     }
     clearWasRequestedRef.current = clearRequested;
-  }, [clearRequested, selectedNode, onNodeSelect]);
+  }, [handTracked, clearRequested, selectedNode, onNodeSelect]);
 
   // Notify parent of bimanual grab state for visual feedback (border glow)
   useEffect(() => {
-    onBimanualGrabChange?.(bimanualPinch);
-  }, [bimanualPinch, onBimanualGrabChange]);
+    onBimanualGrabChange?.(handTracked && bimanualPinch);
+  }, [handTracked, bimanualPinch, onBimanualGrabChange]);
 
   // Create node lookup for edges
   const nodeById = useMemo(
@@ -1125,6 +1149,17 @@ function Scene({
     return layoutNodes.find((n) => n.id === hoveredNode.id) ?? null;
   }, [hoveredNode, layoutNodes]);
 
+  // The only writer of the page cursor. Nodes and cluster labels overlap on
+  // screen, so neither may reset it on its own "out": derive it from both.
+  const pointerOnTarget =
+    hoveredLayoutNode !== null || explicitHoveredClusterId !== null;
+  useEffect(() => {
+    document.body.style.cursor = pointerOnTarget ? "pointer" : "";
+    return () => {
+      document.body.style.cursor = "";
+    };
+  }, [pointerOnTarget]);
+
   // Track pinch strength for visual feedback (updated in useFrame)
   const [pinchStrength, setPinchStrength] = useState(0);
   const pinchStrengthRef = useRef(0);
@@ -1158,14 +1193,24 @@ function Scene({
   const pinchWasActiveRef = useRef(false); // for edge detection
   const lastClickMsRef = useRef(0);
 
+  // The frame loop below stops pointing when the hand is no longer tracked, and
+  // while two hands move the graph, so let go of the hand's hover here. While the
+  // ref is set the pointer does not hover, and a stale one would leave the mouse
+  // dead.
+  const handPoints = handTracked && !bimanualPinch;
+  useEffect(() => {
+    if (handPoints || handHoverIdRef.current === null) return;
+    handHoverIdRef.current = null;
+    onNodeHover(null);
+  }, [handPoints, onNodeHover]);
+
   // Temp objects for grab calculations
   const tmpTarget = useMemo(() => new THREE.Vector3(), []);
   const tmpInstVel = useMemo(() => new THREE.Vector3(), []);
 
   // Hand controls (grab inertia + point/pinch selection)
   useFrame((_, dt) => {
-    if (!gestureControlEnabled || !groupRef.current) return;
-    if (!gestureState.isTracking) return;
+    if (!handTracked || !groupRef.current) return;
 
     const group = groupRef.current;
     const isLocked = handLock.mode === "locked";
@@ -1531,6 +1576,7 @@ function Scene({
           connectedIds={connectedIds}
           onNodeSelect={onNodeSelect}
           onNodeHover={onNodeHover}
+          handHoverIdRef={handHoverIdRef}
           nodeSizeScale={displayConfig.nodeSizeScale}
           focusStates={focusStates}
           newNodeIds={newNodeIds}
@@ -1574,7 +1620,7 @@ function Scene({
         )}
 
         {/* Pinch pre-select highlight - tightening ring for "pick the berry" selection */}
-        {gestureControlEnabled && (
+        {handPoints && (
           <PinchPreSelectHighlight
             node={hoveredLayoutNode}
             pinchStrength={pinchStrength}
@@ -1940,6 +1986,7 @@ interface InstancedNodesProps {
   connectedIds: Set<string>;
   onNodeSelect: (node: GraphNode | null) => void;
   onNodeHover: (node: GraphNode | null) => void;
+  handHoverIdRef: React.MutableRefObject<string | null>;
   nodeSizeScale?: number;
   focusStates: Map<string, NodeFocusState>;
   newNodeIds?: Set<string>;
@@ -1964,6 +2011,7 @@ function InstancedNodes({
   connectedIds,
   onNodeSelect,
   onNodeHover,
+  handHoverIdRef,
   nodeSizeScale = 1.0,
   focusStates,
   newNodeIds,
@@ -1977,7 +2025,14 @@ function InstancedNodes({
   hasTagFilter = false,
 }: InstancedNodesProps) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
-  const { camera, raycaster, pointer, gl } = useThree();
+  const { camera, raycaster, gl, invalidate } = useThree();
+  // The mesh whose instance matrices have been written at least once. A mesh
+  // remounted by a node-count change holds identity matrices until its first
+  // frame: a pick before that would miss the hovered node and drop its hover.
+  const drawnMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  // Whether the current hover was set by the pointer. Hand tracking also calls
+  // onNodeHover; while a hand holds the hover the pointer leaves it alone.
+  const pointerHoverRef = useRef(false);
 
   // Node lookup for raycasting - must be defined before useEffect that uses it
   const nodeIndexMap = useMemo(() => {
@@ -1987,6 +2042,29 @@ function InstancedNodes({
     });
     return map;
   }, [nodes]);
+
+  // Front-most node under a DOM pointer event. null = nothing there,
+  // undefined = the mesh cannot be tested yet. Hover and click share it, so
+  // the highlighted node is always the one a click selects.
+  const pickNode = useCallback(
+    (e: PointerEvent): SimulationNode | null | undefined => {
+      const mesh = meshRef.current;
+      if (!mesh) return null;
+      if (drawnMeshRef.current !== mesh) return undefined;
+      const rect = gl.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      mesh.updateMatrixWorld(true);
+      raycaster.setFromCamera(ndc, camera);
+      const instanceId = raycaster.intersectObject(mesh)[0]?.instanceId;
+      return instanceId === undefined
+        ? null
+        : (nodeIndexMap.get(instanceId) ?? null);
+    },
+    [gl, camera, raycaster, nodeIndexMap],
+  );
 
   // Track pointer for click detection (distinguish click vs drag)
   const pointerDownRef = useRef<{
@@ -2015,7 +2093,7 @@ function InstancedNodes({
         pointerDownRef.current = null;
         return;
       }
-      if (!meshRef.current || !pointerDownRef.current) return;
+      if (!pointerDownRef.current) return;
 
       const dx = e.clientX - pointerDownRef.current.x;
       const dy = e.clientY - pointerDownRef.current.y;
@@ -2026,28 +2104,9 @@ function InstancedNodes({
       const isClick = distance < 5 && dt < 300;
 
       if (isClick) {
-        // Calculate NDC from event coordinates (R3F's pointer isn't updated for DOM events)
-        const rect = canvas.getBoundingClientRect();
-        const x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-        const y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-        // Force update the mesh's world matrix for accurate raycasting
-        meshRef.current.updateMatrixWorld(true);
-
-        const ndcVector = new THREE.Vector2(x, y);
-        raycaster.setFromCamera(ndcVector, camera);
-        const intersects = raycaster.intersectObject(meshRef.current);
-
-        if (intersects.length > 0) {
-          const instanceId = intersects[0].instanceId;
-          if (instanceId !== undefined) {
-            const node = nodeIndexMap.get(instanceId);
-            if (node) {
-              // Toggle selection
-              onNodeSelect(selectedNode?.id === node.id ? null : node);
-            }
-          }
-        }
+        // Toggle selection
+        const node = pickNode(e);
+        if (node) onNodeSelect(selectedNode?.id === node.id ? null : node);
       }
 
       pointerDownRef.current = null;
@@ -2060,7 +2119,40 @@ function InstancedNodes({
       canvas.removeEventListener("pointerdown", handlePointerDown);
       canvas.removeEventListener("pointerup", handlePointerUp);
     };
-  }, [gl, camera, raycaster, nodeIndexMap, onNodeSelect, selectedNode]);
+  }, [gl, pickNode, onNodeSelect, selectedNode]);
+
+  // Hover, from the same DOM events. Not R3F's onPointerMove/onPointerOut: R3F
+  // forgets a hovered object without firing "out" when it unmounts, and this
+  // mesh remounts on every node-count change (each live arrival).
+  useEffect(() => {
+    const canvas = gl.domElement;
+    const clearHover = () => {
+      if (!pointerHoverRef.current) return;
+      pointerHoverRef.current = false;
+      if (handHoverIdRef.current === null) onNodeHover(null);
+    };
+    const handlePointerMove = (e: PointerEvent) => {
+      if (handHoverIdRef.current !== null) return;
+      const node = pickNode(e);
+      if (node === undefined) return;
+      if (node === null) {
+        clearHover();
+        return;
+      }
+      pointerHoverRef.current = true;
+      onNodeHover(node);
+    };
+    canvas.addEventListener("pointermove", handlePointerMove);
+    canvas.addEventListener("pointerleave", clearHover);
+    return () => {
+      canvas.removeEventListener("pointermove", handlePointerMove);
+      canvas.removeEventListener("pointerleave", clearHover);
+    };
+  }, [gl, pickNode, onNodeHover, handHoverIdRef]);
+
+  // Performance mode renders on demand, and a hover change alone touches no
+  // R3F prop, so ask for the frame that draws it.
+  useEffect(() => invalidate(), [hoveredNode, invalidate]);
 
   // Refs to hold latest time travel state (needed for useFrame closure)
   const timeTravelActiveRef = useRef(timeTravelActive);
@@ -2326,13 +2418,21 @@ function InstancedNodes({
       const px = ap.length > i * 3 ? ap[i * 3] : (node.x ?? 0);
       const py = ap.length > i * 3 + 1 ? ap[i * 3 + 1] : (node.y ?? 0);
       const pz = ap.length > i * 3 + 2 ? ap[i * 3 + 2] : (node.z ?? 0);
-      tempPosition.set(px, py, pz + newZOffset);
       // Where this memory sits in the loaded overview's importance range:
       // the one input for both its size and its resting light.
       const relImportance = relativeImportance(node.importance, importanceScale);
-      tempScale.setScalar(
-        node.radius * importanceSizeFactor(relImportance) * finalScale * nodeSizeScale,
-      );
+      const size =
+        node.radius * importanceSizeFactor(relImportance) * finalScale * nodeSizeScale;
+      if (Number.isFinite(px + py + pz + newZOffset + size)) {
+        tempPosition.set(px, py, pz + newZOffset);
+        tempScale.setScalar(size);
+      } else {
+        // Hide a node with a broken position or size. Written as is, one NaN in
+        // the first slot makes the mesh's bounding sphere NaN, and every
+        // raycast then misses every node.
+        tempPosition.set(0, 0, 0);
+        tempScale.setScalar(0);
+      }
       tempMatrix.compose(tempPosition, tempQuaternion, tempScale);
       mesh.setMatrixAt(i, tempMatrix);
 
@@ -2417,33 +2517,11 @@ function InstancedNodes({
 
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    // three computes this once and keeps it for raycasts. The nodes keep moving,
+    // so drop it or those that drift outside go dead. The next pick rebuilds it.
+    mesh.boundingSphere = null;
+    drawnMeshRef.current = mesh;
   });
-
-  // Handle click/hover via raycasting
-  const handlePointerMove = useCallback(
-    (_event: ThreeEvent<PointerEvent>) => {
-      if (!meshRef.current) return;
-
-      raycaster.setFromCamera(pointer, camera);
-      const intersects = raycaster.intersectObject(meshRef.current);
-
-      if (intersects.length > 0) {
-        const instanceId = intersects[0].instanceId;
-        if (instanceId !== undefined) {
-          const node = nodeIndexMap.get(instanceId);
-          if (node) {
-            onNodeHover(node);
-            document.body.style.cursor = "pointer";
-            return;
-          }
-        }
-      }
-
-      onNodeHover(null);
-      document.body.style.cursor = "default";
-    },
-    [camera, pointer, raycaster, nodeIndexMap, onNodeHover],
-  );
 
   // Don't render the mesh with zero instances. Doing so makes the material's
   // emissive*vColor shader compile WITHOUT an instanceColor buffer (no vColor) —
@@ -2458,8 +2536,9 @@ function InstancedNodes({
       key={`nodes-${nodeCount}`}
       ref={meshRef}
       args={[geometry, material, nodeCount]}
-      onPointerMove={handlePointerMove}
-      frustumCulled={true}
+      // The graph is nearly always in view, and culling would rebuild the
+      // bounding sphere on every frame.
+      frustumCulled={false}
     />
   );
 }
