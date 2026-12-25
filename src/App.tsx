@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useGraphSnapshot, useGraphNeighbors, useGraphStats, useRecall } from './hooks/useGraphData'
 import { useExpandableGraph } from './hooks/useExpandableGraph'
 import { activity, pulsePath, rippleFrom } from './lib/activity'
+import { importanceRangeOf } from './lib/importanceScale'
 import { normalizeNode } from './lib/normalizeNode'
 import { getDefaultHandBridgeUrl } from './lib/handBridge'
 import {
@@ -401,6 +402,19 @@ export default function App() {
   const hasGraph = graph.nodes.length > 0
   const rawNodes = hasGraph ? graph.nodes : (data?.nodes ?? EMPTY_NODES)
   const edges = hasGraph ? graph.edges : (data?.edges ?? EMPTY_EDGES)
+
+  // The importance range size and glow are drawn on (lib/importanceScale): the
+  // loaded overview's own range, with its top cut at the max-importance filter.
+  // That filter is applied here, not by the server, so it never resets the
+  // reducer; without the cut, lowering it would leave everything still in view
+  // at the bottom of the scale. For the one render before the reducer resets
+  // onto a fresh snapshot, the snapshot's own range.
+  const maxImportanceFilter = filters.importanceRange[1]
+  const importanceScale = useMemo(() => {
+    const loaded = hasGraph ? graph.overviewImportance : importanceRangeOf(data?.nodes)
+    if (!loaded) return null
+    return maxImportanceFilter < loaded[1] ? ([loaded[0], maxImportanceFilter] as const) : loaded
+  }, [hasGraph, graph.overviewImportance, data, maxImportanceFilter])
 
   // Apply archive threshold default on first successful load
   useEffect(() => {
@@ -1380,6 +1394,7 @@ export default function App() {
                 typeColors={data?.meta?.type_colors}
                 expansionAnchors={graph.expansionAnchors}
                 newNodeIds={graph.newNodeIds}
+                importanceScale={importanceScale}
                 frontierCount={frontierCount}
                 searchTypeFilter={searchTypeFilter}
                 onReheatReady={setReheatFn}

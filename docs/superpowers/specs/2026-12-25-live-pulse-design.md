@@ -100,11 +100,26 @@ hop), and a hop that reaches more than 150 memories flashes them dimmer.
 | Channel | Means |
 |---|---|
 | Colour | Memory type |
-| Size | Importance |
-| Resting brightness | Importance, on a squared curve: `0.6 + 1.3 * importance^2`. Everyday memories sit below the bloom threshold, important ones clear it. |
+| Size | Importance relative to the loaded overview, `t` in 0..1 (see below): the node's radius times `0.7 + 0.6 * t`. |
+| Resting brightness | The same `t`, on a squared curve: `0.6 + 1.3 * t^2`. Everyday memories sit below the bloom threshold, important ones clear it. |
 | Flash (white-hot, small swell) | Active right now |
 | Bright pulse (a travelling dot) | Direction of travel along a link |
 | Dimmed | Outside the current search, filter or selection |
+
+**Importance is relative to what is loaded.** The first run against a real
+store showed why the raw value cannot be used: the overview is the top slice
+by importance, and 2,000 memories out of 14,848 all sat between 0.90 and 1.00
+(1,419 of them at exactly 0.90). On the raw value every node was the same size
+(radius 1.85 to 2.0) and the same brightness (1.65 to 1.9). So the scale is the
+overview's own range (`lib/importanceScale.ts`): its lowest importance maps to
+0, its highest to 1, linearly. The reducer records the range at `reset`
+(`overviewImportance`), so an expansion or a live arrival is placed on the
+same scale (clamped) and never rescales the scene. `App` cuts the top of the
+range at the max-importance filter, because that filter is applied in the
+client and never resets the reducer. A range narrower than 0.02 draws
+everything mid-scale. The legend says "Importance in view". The selection
+ring, its halo, the frontier ring and the hand-tracking pinch ring are sized
+from the node as drawn.
 
 The 7-day recency shimmer is gone. Recency is now shown by the node actually
 firing when it is stored. Hover, selection, path and arrival highlights are
@@ -307,6 +322,10 @@ Fibonacci index put every late arrival at the same pole).
   another tab does not reconnect this one.
 - Held live pulses keep their slots in the 400-pulse pool. A path found while
   a full pool is paused lights its nodes without travelling dots.
+- The layout's collision radius uses the server radius, not the drawn one. A
+  top-of-range memory is drawn at 1.3x. At the default settings there is room
+  (collision is 2x the radius). With Node Size turned up to 2, two neighbouring
+  top memories can overlap, where they used to touch.
 
 ## Verified, and not
 
@@ -331,8 +350,10 @@ fire kept fading, then finishing and lighting its target after resume.
 
 Not verified:
 
-- **The production stream.** The dev proxy points at production, and testing
-  there needs the real token. Whether the Railway edge buffers SSE is unknown.
+- **The production stream, by me.** Testing there needs the real token. Jack
+  ran it through the dev proxy against a 14,848-memory store: recalls listed in
+  the ticker as they happened and 5 new memories were drawn (2,000 to 2,005 in
+  view). Reconnects, pause and the caps were not exercised there.
 - **Frame rate under load.** The test browser pane was backgrounded (1 fps
   timers), so no numbers.
 - **Anything that needs frames**: where a linkless arrival lands, pulses hidden

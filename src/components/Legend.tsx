@@ -82,7 +82,7 @@ export function Legend({ open, onToggle }: LegendProps) {
       <dl className="border-t border-hairline px-3 py-2 space-y-2">
         <Row
           term="Size and glow"
-          detail="Importance"
+          detail="Importance in view"
           sample={
             <span className="flex items-center gap-1">
               <Dot size={5} glow={0} />

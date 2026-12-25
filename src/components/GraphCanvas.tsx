@@ -68,8 +68,13 @@ const SELECTION_DEFAULT_OPACITY = 0.15;
 // color = a brighter core = more bloom. Resting brightness is a function of
 // importance alone, on a squared curve so the two ends separate: an everyday
 // memory sits matte and BELOW the bloom threshold (hue without glow), a
-// high-importance one clears it and reads as a star. importance 0 -> 0.6x,
-// 0.5 -> ~0.93x, 0.8 -> ~1.43x, 1 -> 1.9x.
+// high-importance one clears it and reads as a star.
+//
+// "Importance" here is RELATIVE to the loaded overview (lib/importanceScale):
+// a real store's overview is its top slice, 2,000 memories all between 0.90
+// and 1.00, and the raw value would paint every one of them the same. Bottom
+// of the loaded range -> 0.6x, middle -> ~0.93x, 0.8 -> ~1.43x, top -> 1.9x.
+// Size follows the same scale (importanceSizeFactor).
 //
 // Anything brighter than that is either transient ACTIVITY from the bus in
 // lib/activity.ts (a click's ripple, a found path, a live store/link) or an
@@ -79,8 +84,9 @@ const SELECTION_DEFAULT_OPACITY = 0.15;
 // actually firing when it is stored.
 const RESTING_BRIGHTNESS_FLOOR = 0.6;
 const RESTING_BRIGHTNESS_GAIN = 1.3;
-function restingBrightness(importance: number): number {
-  const i = importance > 1 ? 1 : importance > 0 ? importance : 0;
+/** `relative` is relativeImportance(), 0..1 within the loaded overview. */
+function restingBrightness(relative: number): number {
+  const i = relative > 1 ? 1 : relative > 0 ? relative : 0;
   return RESTING_BRIGHTNESS_FLOOR + RESTING_BRIGHTNESS_GAIN * i * i;
 }
 
@@ -116,6 +122,11 @@ import { EdgeParticles } from "./EdgeParticles";
 import { ActivityPulses } from "./ActivityPulses";
 import { edgeControlPoint, edgePairKey } from "../lib/edgeArc";
 import { activity } from "../lib/activity";
+import {
+  importanceSizeFactor,
+  relativeImportance,
+  type ImportanceRange,
+} from "../lib/importanceScale";
 import { MiniMap } from "./MiniMap";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 
@@ -170,6 +181,8 @@ interface GraphCanvasProps {
   // Ids merged by the most recent expansion — drives the arrival animation
   // (scale-up + emissive pulse for ~1.5s so the user SEES the graph grow).
   newNodeIds?: Set<string>;
+  // The importance range size and glow are drawn on (see lib/importanceScale).
+  importanceScale?: ImportanceRange | null;
   // Unloaded-neighbor count for the selected node (the expansion frontier).
   // > 0 renders a dashed "+N more" ring: this node has more world to pull in.
   frontierCount?: number;
@@ -222,6 +235,7 @@ export function GraphCanvas({
   typeColors = {},
   expansionAnchors,
   newNodeIds,
+  importanceScale,
   frontierCount = 0,
   searchTypeFilter,
   onReheatReady,
@@ -360,6 +374,7 @@ export function GraphCanvas({
           typeColors={typeColors}
           expansionAnchors={expansionAnchors}
           newNodeIds={newNodeIds}
+          importanceScale={importanceScale}
           frontierCount={frontierCount}
           searchTypeFilter={searchTypeFilter}
           onReheatReady={onReheatReady}
@@ -449,6 +464,7 @@ function Scene({
   typeColors = {},
   expansionAnchors,
   newNodeIds,
+  importanceScale,
   frontierCount = 0,
   searchTypeFilter,
   onReheatReady,
@@ -1096,6 +1112,14 @@ function Scene({
     return layoutNodes.find((n) => n.id === selectedNode.id) ?? null;
   }, [selectedNode, layoutNodes]);
 
+  // The selection and frontier rings sit around the node as it is drawn, so
+  // they scale with it (see importanceSizeFactor).
+  const selectedSizeFactor = selectedLayoutNode
+    ? importanceSizeFactor(
+        relativeImportance(selectedLayoutNode.importance, importanceScale),
+      )
+    : 1;
+
   // Get hovered node from layout (for hand-tracking pre-select highlight)
   const hoveredLayoutNode = useMemo(() => {
     if (!hoveredNode) return null;
@@ -1522,6 +1546,7 @@ function Scene({
           nodeSizeScale={displayConfig.nodeSizeScale}
           focusStates={focusStates}
           newNodeIds={newNodeIds}
+          importanceScale={importanceScale}
           pathNodeIds={pathNodeIds}
           pathSourceId={pathSourceId}
           pathTargetId={pathTargetId}
@@ -1536,10 +1561,10 @@ function Scene({
           <SelectionHighlight
             node={selectedLayoutNode}
             innerRadius={
-              selectedLayoutNode.radius * displayConfig.nodeSizeScale * 1.3
+              selectedLayoutNode.radius * selectedSizeFactor * displayConfig.nodeSizeScale * 1.3
             }
             outerRadius={
-              selectedLayoutNode.radius * displayConfig.nodeSizeScale * 1.8
+              selectedLayoutNode.radius * selectedSizeFactor * displayConfig.nodeSizeScale * 1.8
             }
             animatedPositions={animPositions}
             nodeIdToIdx={nodeIdToIdx}
@@ -1553,7 +1578,7 @@ function Scene({
             node={selectedLayoutNode}
             count={frontierCount}
             radius={
-              selectedLayoutNode.radius * displayConfig.nodeSizeScale * 2.4
+              selectedLayoutNode.radius * selectedSizeFactor * displayConfig.nodeSizeScale * 2.4
             }
             animatedPositions={animPositions}
             nodeIdToIdx={nodeIdToIdx}
@@ -1565,6 +1590,7 @@ function Scene({
           <PinchPreSelectHighlight
             node={hoveredLayoutNode}
             pinchStrength={pinchStrength}
+            importanceScale={importanceScale}
           />
         )}
 
@@ -1929,6 +1955,7 @@ interface InstancedNodesProps {
   nodeSizeScale?: number;
   focusStates: Map<string, NodeFocusState>;
   newNodeIds?: Set<string>;
+  importanceScale?: ImportanceRange | null;
   pathNodeIds?: Set<string>;
   pathSourceId?: string | null;
   pathTargetId?: string | null;
@@ -1952,6 +1979,7 @@ function InstancedNodes({
   nodeSizeScale = 1.0,
   focusStates,
   newNodeIds,
+  importanceScale,
   pathNodeIds,
   pathSourceId,
   pathTargetId,
@@ -2311,7 +2339,12 @@ function InstancedNodes({
       const py = ap.length > i * 3 + 1 ? ap[i * 3 + 1] : (node.y ?? 0);
       const pz = ap.length > i * 3 + 2 ? ap[i * 3 + 2] : (node.z ?? 0);
       tempPosition.set(px, py, pz + newZOffset);
-      tempScale.setScalar(node.radius * finalScale * nodeSizeScale);
+      // Where this memory sits in the loaded overview's importance range:
+      // the one input for both its size and its resting light.
+      const relImportance = relativeImportance(node.importance, importanceScale);
+      tempScale.setScalar(
+        node.radius * importanceSizeFactor(relImportance) * finalScale * nodeSizeScale,
+      );
       tempMatrix.compose(tempPosition, tempQuaternion, tempScale);
       mesh.setMatrixAt(i, tempMatrix);
 
@@ -2356,12 +2389,12 @@ function InstancedNodes({
         // Never below the node's own resting light: hovering or selecting an
         // important memory must not make it dimmer.
         tempColor.multiplyScalar(
-          Math.max(brightenFactor, restingBrightness(node.importance)),
+          Math.max(brightenFactor, restingBrightness(relImportance)),
         );
       } else {
         // Resting light = importance, nothing else (see the glow grammar note
         // at the top of this file).
-        tempColor.multiplyScalar(restingBrightness(node.importance));
+        tempColor.multiplyScalar(restingBrightness(relImportance));
       }
       // Apply focus mode opacity (but don't dim path nodes)
       if (!isInPath) {
