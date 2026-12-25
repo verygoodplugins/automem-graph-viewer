@@ -2120,6 +2120,11 @@ function InstancedNodes({
     const canvas = gl.domElement;
 
     const handlePointerDown = (e: PointerEvent) => {
+      // A second finger makes it a pinch: neither release is a click.
+      if (!e.isPrimary) {
+        pointerDownRef.current = null;
+        return;
+      }
       if (e.button !== 0) return;
       pointerDownRef.current = {
         x: e.clientX,
