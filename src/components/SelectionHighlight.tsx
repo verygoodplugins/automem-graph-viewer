@@ -4,6 +4,11 @@ import { Billboard, Text } from '@react-three/drei'
 import * as THREE from 'three'
 import type { SimulationNode, GraphNode } from '../lib/types'
 import { PRE_SELECT } from '../lib/palette'
+import {
+  importanceSizeFactor,
+  relativeImportance,
+  type ImportanceRange,
+} from '../lib/importanceScale'
 
 /**
  * Expansion frontier cue: a slowly-rotating dashed ring + "+N more" count
@@ -114,12 +119,15 @@ interface PinchPreSelectHighlightProps {
   node: SimulationNode | null
   pinchStrength: number // 0-1: how close to pinching
   color?: string
+  /** The importance range node size is drawn on, so the ring fits the node. */
+  importanceScale?: ImportanceRange | null
 }
 
 export function PinchPreSelectHighlight({
   node,
   pinchStrength,
   color,
+  importanceScale,
 }: PinchPreSelectHighlightProps) {
   const ringRef = useRef<THREE.Mesh>(null)
   const innerRingRef = useRef<THREE.Mesh>(null)
@@ -171,7 +179,10 @@ export function PinchPreSelectHighlight({
   if (!displayNode || fadeRef.current < 0.01) return null
 
   const nodeColor = color || PRE_SELECT
-  const nodeRadius = displayNode.radius || 3
+  // The node as drawn: its radius on the importance scale (lib/importanceScale).
+  const nodeRadius =
+    (displayNode.radius || 3) *
+    importanceSizeFactor(relativeImportance(displayNode.importance, importanceScale))
 
   // Ring sizes
   const innerRadius = nodeRadius * 1.3
@@ -271,13 +282,13 @@ export function SelectionHighlight({
   if (!node) return null
 
   const nodeColor = color || node.color || '#3B82F6'
-  const nodeRadius = node.radius || 3
 
   return (
     <group ref={groupRef} position={[node.x || 0, node.y || 0, node.z || 0]}>
       {/* Inner glow sphere */}
       <mesh ref={glowRef}>
-        <sphereGeometry args={[nodeRadius * 1.5, 16, 16]} />
+        {/* Sized from the ring it sits in, so it follows the node as drawn. */}
+        <sphereGeometry args={[innerRadius * (1.5 / 1.3), 16, 16]} />
         <meshBasicMaterial
           color={nodeColor}
           transparent

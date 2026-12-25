@@ -160,11 +160,13 @@ export interface SnapshotParams {
 
 /**
  * Default snapshot row ceiling. Historically this mirrored the server's
- * `min(limit, 2000)` hard cap; that server cap was lifted in automem PR #141,
- * so 2,000 now stands for the *client-side* limit — the main-thread physics
- * wall (d3-force-3d + R3F on the UI thread). It also keeps the client from ever
- * emitting `limit=0` (which the server runs as Cypher `LIMIT 0` → zero rows —
- * the "Select All loads nothing" bug). Override via {@link getSnapshotCap}.
+ * `min(limit, 2000)` hard cap; that server cap was lifted in automem PR #141
+ * (the server now clamps at 50,000), so 2,000 stands for the *client-side*
+ * limit — the main-thread physics wall (d3-force-3d + R3F on the UI thread).
+ * It also keeps the client from ever emitting `limit=0`: older servers ran that
+ * as Cypher `LIMIT 0` → zero rows (the "Select All loads nothing" bug), and the
+ * current server reads it as "return everything", which is worse for a store
+ * of 10k+ memories. Override via {@link getSnapshotCap}.
  */
 export const MAX_SNAPSHOT = 2000
 
@@ -182,7 +184,8 @@ export function getSnapshotCap(): number {
     const fromStorage = window.localStorage.getItem('automem_snapshot_cap')
     const raw = fromUrl ?? fromStorage
     // Floor BEFORE the positivity check: a sub-unit cap like `0.5` would pass
-    // `n > 0` yet floor to 0, seeding limit=0 (the empty-snapshot bug). Require
+    // `n > 0` yet floor to 0, seeding limit=0 (empty on old servers, the whole
+    // store on current ones — see MAX_SNAPSHOT). Require
     // the floored value to be >= 1.
     const n = raw == null ? NaN : Math.floor(Number(raw))
     return Number.isFinite(n) && n >= 1 ? n : MAX_SNAPSHOT
@@ -351,6 +354,27 @@ export async function deleteMemory(memoryId: string): Promise<void> {
     headers: getAuthHeaders(),
   })
   await handleResponse(response)
+}
+
+/**
+ * Open the server's activity stream (`GET /stream`, Server-Sent Events).
+ *
+ * This is a plain `fetch`, not `EventSource`: EventSource cannot set request
+ * headers, and the only other way to authenticate it is to put the token in
+ * the URL (`?api_key=`), where it lands in server and proxy logs. Reading the
+ * body as a stream keeps the token in the `X-API-Key` header like every other
+ * call. Parsing and reconnection live in `./stream`.
+ */
+export function openActivityStream(signal: AbortSignal): Promise<Response> {
+  const token = getToken()
+  if (!token) {
+    return Promise.reject(new Error('No API token configured'))
+  }
+  return fetch(`${getApiBase()}/stream`, {
+    headers: { 'X-API-Key': token, Accept: 'text/event-stream' },
+    cache: 'no-store',
+    signal,
+  })
 }
 
 export async function checkHealth(serverUrl?: string): Promise<{ status: string }> {

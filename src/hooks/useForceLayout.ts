@@ -134,6 +134,7 @@ function seedNewNode(
   existingById: Map<string, SimulationNode>,
   adjacency: Map<string, string[]>,
   expansionAnchors?: Map<string, string>,
+  incremental = false,
 ): { x: number; y: number; z: number } {
   // (a) positioned edge-neighbor
   const neighborIds = adjacency.get(node.id)
@@ -163,10 +164,25 @@ function seedNewNode(
     }
   }
 
-  // (c) Fibonacci sphere — initial overview distribution; high importance = center
+  // (c) Importance shell; high importance = center.
+  const radius = 50 + (1 - node.importance) * 100
+  if (incremental) {
+    // A few arrivals into an existing layout (e.g. a live memory with no links
+    // and no anchor yet). The Fibonacci index below would put every such node
+    // at the END of the spiral — one small patch at the far pole — so they
+    // would pile up behind the graph. Pick a random direction on the shell.
+    const u = Math.random() * 2 - 1
+    const theta = Math.random() * Math.PI * 2
+    const ring = Math.sqrt(1 - u * u)
+    return {
+      x: radius * ring * Math.cos(theta),
+      y: radius * ring * Math.sin(theta),
+      z: radius * u,
+    }
+  }
+  // Fibonacci sphere — the initial overview distribution.
   const phi = Math.acos(1 - (2 * (index + 0.5)) / total)
   const theta = Math.PI * (1 + Math.sqrt(5)) * index
-  const radius = 50 + (1 - node.importance) * 100
   return {
     x: radius * Math.sin(phi) * Math.cos(theta),
     y: radius * Math.sin(phi) * Math.sin(theta),
@@ -198,8 +214,18 @@ function computeLayout(
     adjacency.get(e.target)!.push(e.source)
   }
 
-  // Create simulation nodes with initial positions
+  // Create simulation nodes with initial positions. `positioned` starts as the
+  // preserved layout and gains each new node as it is seeded, so a node later
+  // in the same batch can land beside one seeded just before it (a live arrival
+  // and the neighbours pulled in with it come as one append, the arrival first).
   let matchedExisting = 0
+  let unpositioned = 0
+  for (const node of nodes) if (!existingById.has(node.id)) unpositioned++
+  // Incremental = some nodes joining a larger existing layout (expansion, live
+  // arrivals, a modest overview change), as opposed to a fresh overview.
+  const incremental =
+    existingById.size > 0 && unpositioned > 0 && unpositioned < existingById.size
+  const positioned = incremental ? new Map(existingById) : existingById
   const simNodes: SimulationNode[] = nodes.map((node, i) => {
     // Check if we have existing position for this node
     const existing = existingById.get(node.id)
@@ -216,8 +242,16 @@ function computeLayout(
       }
     }
 
-    const seed = seedNewNode(node, i, nodes.length, existingById, adjacency, expansionAnchors)
-    return {
+    const seed = seedNewNode(
+      node,
+      i,
+      nodes.length,
+      positioned,
+      adjacency,
+      expansionAnchors,
+      incremental,
+    )
+    const seeded: SimulationNode = {
       ...node,
       x: seed.x,
       y: seed.y,
@@ -226,6 +260,10 @@ function computeLayout(
       vy: 0,
       vz: 0,
     }
+    // Not on a fresh overview: there the Fibonacci shell is the layout, and
+    // seeding 2,000 nodes beside whichever neighbour came first would clump it.
+    if (incremental) positioned.set(node.id, seeded)
+    return seeded
   })
 
   // Create node lookup
@@ -253,8 +291,11 @@ function computeLayout(
   // Cluster force is live only when anchors were supplied for this mode.
   const hasAnchor = !!clusterAnchors && clusterAnchors.size > 0
 
-  // Stop existing simulation
+  // Stop existing simulation, remembering how far it had settled: an append
+  // that lands mid-settle must not cool the layout down early (see below).
+  let priorAlpha = 0
   if (layoutCache.simulation) {
+    priorAlpha = layoutCache.simulation.alpha()
     layoutCache.simulation.stop()
   }
 
@@ -366,8 +407,13 @@ function computeLayout(
   layoutCache.clusterSignature = clusterSignature
 
   let settleAlpha: number
-  if (isAppend && !clusterChanged) {
-    settleAlpha = 0.3 // gentle: existing nodes barely move, new neighbors settle
+  const gentleAppend = isAppend && !clusterChanged
+  if (gentleAppend) {
+    // Gentle: existing nodes barely move, new neighbors settle. But never
+    // cooler than the simulation already was — live activity can append while
+    // the overview is still settling from 1.0, and restarting that at 0.3
+    // would freeze it part-settled.
+    settleAlpha = Math.max(0.3, Math.min(1, Number.isFinite(priorAlpha) ? priorAlpha : 0))
   } else if (allPriorSurvived && clusterChanged) {
     settleAlpha = 0.7 // firmer: relocate members to their new cluster anchors
   } else {
@@ -375,7 +421,7 @@ function computeLayout(
   }
   layoutCache.lastSettleAlpha = settleAlpha
 
-  const warmupTicks = settleAlpha <= 0.3 ? 0 : 8
+  const warmupTicks = gentleAppend ? 0 : 8
   simulation.alpha(1)
   for (let i = 0; i < warmupTicks; i++) {
     simulation.tick()

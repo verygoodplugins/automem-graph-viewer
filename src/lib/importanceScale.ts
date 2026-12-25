@@ -1,0 +1,62 @@
+/**
+ * Importance, relative to what is loaded.
+ *
+ * Size and resting glow are meant to rank memories against each other. The
+ * raw 0..1 importance cannot do that on a real store: the overview is the top
+ * slice by importance, so 2,000 memories out of 15,000 can all sit between
+ * 0.90 and 1.00 and every node comes out the same size and brightness.
+ *
+ * So the scale is the overview's own range. The lowest importance the
+ * overview loaded maps to 0, the highest to 1, linearly, and anything merged
+ * in later (an expansion, a live arrival) is placed on that same scale and
+ * clamped. The range only changes when the overview does, or when the
+ * max-importance filter cuts its top off (App.tsx), so exploring never
+ * rescales what is already on screen.
+ */
+
+/** [lowest, highest] importance in the overview the graph was loaded from. */
+export type ImportanceRange = readonly [number, number]
+
+/** A range narrower than this has no contrast worth drawing. */
+const MIN_SPAN = 0.02
+
+export function importanceRangeOf(
+  nodes: readonly { importance: number }[] | null | undefined,
+): ImportanceRange | null {
+  if (!nodes || nodes.length === 0) return null
+  let lo = Infinity
+  let hi = -Infinity
+  for (const n of nodes) {
+    const v = n.importance
+    if (!Number.isFinite(v)) continue
+    if (v < lo) lo = v
+    if (v > hi) hi = v
+  }
+  return hi >= lo ? [lo, hi] : null
+}
+
+/**
+ * Where `importance` sits in `range`, 0..1. With no range (nothing loaded
+ * yet) it is the raw importance; with a flat one, everything is mid-scale.
+ */
+export function relativeImportance(
+  importance: number,
+  range: ImportanceRange | null | undefined,
+): number {
+  const v = importance > 1 ? 1 : importance > 0 ? importance : 0
+  if (!range) return v
+  const span = range[1] - range[0]
+  // The tolerance keeps a span of exactly 0.02 on the contrast side whichever
+  // way its subtraction rounds (0.94 - 0.92 is 0.0199999...).
+  if (span < MIN_SPAN - 1e-9) return 0.5
+  const t = (v - range[0]) / span
+  return t < 0 ? 0 : t > 1 ? 1 : t
+}
+
+/**
+ * Size multiplier on a node's radius: 0.7x at the bottom of the range, 1x in
+ * the middle, 1.3x at the top (the three dots in the legend).
+ */
+export function importanceSizeFactor(relative: number): number {
+  return 0.7 + 0.6 * relative
+}

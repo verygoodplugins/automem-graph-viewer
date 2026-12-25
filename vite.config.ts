@@ -31,6 +31,9 @@ export default defineConfig(({ mode }) => {
         '/recall': apiProxy,
         '/memory': apiProxy,
         '/health': apiProxy,
+        // Server-Sent Events (live store/recall/link activity). http-proxy
+        // streams the response through unbuffered.
+        '/stream': apiProxy,
       },
     },
   }
