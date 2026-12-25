@@ -1219,7 +1219,8 @@ export default function App() {
   // The rest is not replayed: it plays once per search.
   useEffect(() => {
     if (!searchScene || flashIds.current.every((id) => searchScene.lit.has(id))) return
-    flashIds.current = []
+    // The ones still lit are fading: a later filter can take them out too.
+    flashIds.current = flashIds.current.filter((id) => searchScene.lit.has(id))
     activity.cancelGroup(RECALL_GROUP, (id) => !searchScene.lit.has(id))
     setFlashCount(0)
   }, [searchScene])
