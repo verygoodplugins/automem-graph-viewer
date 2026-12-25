@@ -21,6 +21,8 @@ interface PathfindingOverlayProps {
   onPreviousPath: () => void
   onCancel: () => void
   onClear: () => void
+  /** Some relationship types are switched off, and paths do not use those links. */
+  hasHiddenTypes?: boolean
   visible?: boolean
 }
 
@@ -35,6 +37,7 @@ export function PathfindingOverlay({
   onPreviousPath,
   onCancel,
   onClear,
+  hasHiddenTypes = false,
   visible = true,
 }: PathfindingOverlayProps) {
   if (!visible) return null
@@ -84,7 +87,8 @@ export function PathfindingOverlay({
               <div className="text-ink font-medium">No path among loaded memories</div>
               <div className="text-ink-3 text-sm mt-1">
                 A path may exist through memories not yet in view. Expand each
-                endpoint ("Expand into graph" in the inspector), then try again.
+                endpoint ("Expand into graph" in the inspector) to look further.
+                {hasHiddenTypes && ' Links hidden in Settings are not used.'}
               </div>
             </div>
             <button
