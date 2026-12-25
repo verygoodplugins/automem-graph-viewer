@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import { Text, Billboard } from "@react-three/drei";
 import type { ThreeEvent } from "@react-three/fiber";
 import type { Cluster } from "../hooks/useClusterDetection";
@@ -37,7 +37,6 @@ function ClusterLabel({
     (e: ThreeEvent<PointerEvent>) => {
       e.stopPropagation();
       onHover?.(cluster);
-      document.body.style.cursor = "pointer";
     },
     [cluster, onHover],
   );
@@ -46,7 +45,6 @@ function ClusterLabel({
     (e: ThreeEvent<PointerEvent>) => {
       e.stopPropagation();
       onHover?.(null);
-      document.body.style.cursor = "default";
     },
     [onHover],
   );
@@ -58,13 +56,6 @@ function ClusterLabel({
     },
     [cluster, onClick],
   );
-
-  // Reset cursor if the label unmounts while hovered (e.g. mode switch)
-  useEffect(() => {
-    return () => {
-      document.body.style.cursor = "default";
-    };
-  }, []);
 
   return (
     <group

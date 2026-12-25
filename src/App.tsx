@@ -821,7 +821,12 @@ export default function App() {
     })
   }, [graph.lastExpansion, undoLastExpansion, rawNodes, showStatus])
 
+  // Called on every pointer move, and by hand tracking: act on changes only.
+  const hoveredIdRef = useRef<string | null>(null)
   const handleNodeHover = useCallback((node: GraphNode | null) => {
+    const id = node?.id ?? null
+    if (id === hoveredIdRef.current) return
+    hoveredIdRef.current = id
     if (node) {
       sound.playHover()
     }
