@@ -1522,8 +1522,12 @@ export default function App() {
             </div>
           </Panel>
 
-          {/* Resize Handle */}
-          <PanelResizeHandle tabIndex={isInspectorOpen ? 0 : -1} className={`w-1 bg-white/5 hover:bg-white/20 transition-colors cursor-col-resize ${!isInspectorOpen ? 'opacity-0 pointer-events-none' : ''}`} />
+          {/* Resize Handle. The library finds it by its own hit test on the document,
+              so pointer-events-none does not stop a grab at the window edge: disabled
+              does. Only while there is nothing to show, because a memory whose panel
+              was dragged shut can be pulled back out this way, and because disabling
+              mid-drag makes the library miss the release and ignore the next grab. */}
+          <PanelResizeHandle disabled={!isInspectorOpen && !selectedNode && !searchTerm.trim()} tabIndex={isInspectorOpen ? 0 : -1} className={`w-1 bg-white/5 hover:bg-white/20 transition-colors cursor-col-resize ${!isInspectorOpen ? 'opacity-0 pointer-events-none' : ''}`} />
 
           {/* Inspector Panel */}
           <Panel
