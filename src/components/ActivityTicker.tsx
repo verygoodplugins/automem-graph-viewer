@@ -27,8 +27,9 @@ import type { MemoryType } from '@/lib/types'
  *  - PRIVATE TEXT IS MASKED BY DEFAULT. A row's facts (type, counts, timings)
  *    are always shown; memory text and search queries are a grey bar until the
  *    eye is opened. This viewer ends up on shared screens and in recordings.
- *    The mask covers THIS LIST ONLY: node labels on the canvas and the
- *    inspector show memory text exactly as they always have.
+ *    The same eye names a live recall's results on the graph (RecallTitles),
+ *    since those come up unasked. Other node labels and the inspector show
+ *    memory text exactly as they always have.
  *  - IT CAN BE PAUSED. Anything that moves on its own gets a pause control;
  *    while paused the scene holds still too, and events are replayed on resume.
  *
@@ -90,6 +91,9 @@ const SCROLL_KEYS = new Set([
   ' ',
 ])
 
+/** Results a recall row names while text is shown. The graph names the rest. */
+const ROW_TITLES = 3
+
 /** How often the "12s / 3m" ages are refreshed. */
 const AGE_TICK_MS = 5000
 
@@ -113,6 +117,8 @@ interface ActivityTickerProps {
   /** Show memory text and search queries (masked when false). */
   showText: boolean
   onToggleShowText: () => void
+  /** Short name of a loaded memory. Nothing while text is hidden. */
+  titleOf: (id: string) => string | undefined
   collapsed: boolean
   onToggleCollapsed: () => void
   /** Memories currently in view; rows naming one of them are clickable. */
@@ -134,6 +140,7 @@ export function ActivityTicker({
   onTogglePaused,
   showText,
   onToggleShowText,
+  titleOf,
   collapsed,
   onToggleCollapsed,
   nodeIds,
@@ -185,7 +192,11 @@ export function ActivityTicker({
         <button
           type="button"
           onClick={onToggleShowText}
-          className={pressed(showText)}
+          className={
+            showText
+              ? pressed(true)
+              : 'inline-flex items-center gap-1 h-6 px-1.5 rounded text-xs whitespace-nowrap text-ink-2 hover:text-ink hover:bg-white/10 transition-colors'
+          }
           title={
             showText
               ? 'Hide memory text and search queries'
@@ -195,6 +206,8 @@ export function ActivityTicker({
           aria-pressed={showText}
         >
           {showText ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          {/* Named while it is off: a bare icon left no hint that the grey bars can be read. */}
+          {!showText && !(paused && heldCount > 0) && 'Show text'}
         </button>
         <button
           type="button"
@@ -249,6 +262,7 @@ export function ActivityTicker({
                     item={item}
                     now={now}
                     showText={showText}
+                    titleOf={titleOf}
                     targetId={item.nodeIds.find((id) => nodeIds.has(id))}
                     onSelectNode={onSelectNode}
                     recallFact={item.recall && recallFact(item.recall, drawnIds)}
@@ -274,6 +288,7 @@ function TickerRow({
   item,
   now,
   showText,
+  titleOf,
   targetId,
   onSelectNode,
   recallFact,
@@ -283,6 +298,7 @@ function TickerRow({
   item: ActivityItem
   now: number
   showText: boolean
+  titleOf: (id: string) => string | undefined
   targetId: string | undefined
   onSelectNode: (id: string) => void
   recallFact: string | undefined
@@ -295,6 +311,10 @@ function TickerRow({
   const facts = recall
     ? [...item.facts, recallFact, recall.elapsed].filter(Boolean)
     : item.facts
+  const titles =
+    recall && showText
+      ? recall.ids.flatMap((id) => titleOf(id) || []).slice(0, ROW_TITLES)
+      : []
   const Icon = KIND_ICON[item.kind]
   const swatch = item.memoryType ? TYPE_COLORS[item.memoryType as MemoryType] : undefined
 
@@ -334,6 +354,18 @@ function TickerRow({
               aria-label="Text hidden"
             />
           ))}
+        {recall && titles.length > 0 && (
+          <span className="block mt-1 pl-2 border-l border-hairline text-xs text-ink-3">
+            {titles.map((title, i) => (
+              <span key={i} className="block truncate">
+                {title}
+              </span>
+            ))}
+            {recall.total > titles.length && (
+              <span className="block">+{(recall.total - titles.length).toLocaleString()} more</span>
+            )}
+          </span>
+        )}
       </span>
       <time
         className="text-[10px] tabular-nums text-ink-3 mt-0.5 flex-shrink-0"

@@ -75,17 +75,17 @@ const MAX_PAUSED_ENRICHED = 200
 /** The server names this many of a recall's results at most. */
 const MAX_RECALL_IDS = 25
 /** Time between two results of one recall flashing. */
-const RECALL_STEP_MS = 60
+const RECALL_STEP_MS = 100
 /** The scene starts to step back this long before the first result flashes. */
-const RECALL_LEAD_MS = 150
+const RECALL_LEAD_MS = 250
 /**
  * How long the results stay lit, with the rest dimmed, after the last one has
  * flashed. Recalls play one after another and the next starts as this ends: two
  * at once would read as one.
  */
-const RECALL_HOLD_MS = 1500
+const RECALL_HOLD_MS = 2500
 /** A recall that would have to wait longer than this is listed only. */
-const RECALL_MAX_WAIT_MS = 3000
+const RECALL_MAX_WAIT_MS = 5000
 
 export interface LiveActivityOptions {
   enabled: boolean

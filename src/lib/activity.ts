@@ -57,12 +57,12 @@ export const MAX_PULSES = 400
 const DEFAULT_PULSE_MS = 520
 
 /** How long a backdrop takes to come up, and to go again. */
-export const BACKDROP_IN_MS = 200
-const BACKDROP_OUT_MS = 700
+export const BACKDROP_IN_MS = 300
+const BACKDROP_OUT_MS = 1000
 /** Going early, because the user took up something else. */
 const BACKDROP_CANCEL_MS = 250
 /** How long a memory takes to light once its turn comes. */
-const LIT_RISE_MS = 150
+const LIT_RISE_MS = 220
 
 interface NodeFire {
   at: number
@@ -171,6 +171,14 @@ class ActivityBus {
    * degrades to a soft fade on the node it would have landed on.
    */
   reducedMotion = false
+
+  /** Name the memories a recall lights. Private text: on only while the ticker shows its own. */
+  titles = false
+
+  setTitles(on: boolean): void {
+    this.titles = on
+    this.notify()
+  }
 
   /** Nothing queued or playing — renderers can skip their per-node lookups. */
   get idle(): boolean {

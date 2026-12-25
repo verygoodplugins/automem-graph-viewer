@@ -40,14 +40,14 @@ at something else.
 ## Behaviour
 
 **Flash.** Results that are drawn and not dimmed flash once, all equally bright,
-60 ms apart, in the order returned. No dots travel: nothing moved along a link.
+100 ms apart, in the order returned. No dots travel: nothing moved along a link.
 "Drawn and not dimmed" is one set, the same one the search spotlight uses: loaded,
 under the max-importance filter, inside the time travel window, matching the tag
 filter.
 
 **The rest steps back.** While they flash, everything else dims to about a fifth of
 its light: other memories, the web of links and the cluster haze. It holds for
-1.5 s after the last flash, then eases back. The results stay as bright as search
+2.5 s after the last flash, then eases back. The results stay as bright as search
 matches meanwhile. Added after the first try on a real store, where a flash of 4
 memories among 2,000 was easy to miss. With no result in view nothing dims.
 
@@ -55,6 +55,14 @@ memories among 2,000 was easy to miss. With no result in view nothing dims.
 both of its ends are lit, in its own colour. Only links that are drawn, so the
 relationship toggles and filters apply. It glows in place and nothing travels
 along it: it says two results are linked, not that the recall went that way.
+
+**Titles.** With text shown in the ticker, each result is named on the graph as it
+lights: its opening sentence, or its first words, at the same size at any zoom. In
+the order returned, and one with no free spot is left out, not stacked on another.
+An opened recall keeps its titles until it is closed. The ticker row names the
+first three under the query. All of it hangs on the ticker's one switch, now
+labelled "Show text": a recall comes up unasked, so it must not put private text on
+a shared screen by default. The Show Labels setting turns the graph's titles off.
 
 **The user's focus wins.** While there is a search, a selected memory, a path (or
 one being picked) or an opened recall, a live recall is listed and does not
@@ -104,7 +112,7 @@ recall was closed or the overview was replaced meanwhile.
   they can be stopped without stopping a store or a link. Pause holds both. The
   dim is a `Backdrop` on the same bus, read once per frame. Putting the results in
   the search spotlight instead would re-render the canvas and recolour every link
-  twice per recall, and would bring up labels with memory text.
+  twice per recall.
 - `hooks/useOpenRecall.ts` and `components/RecallCaption.tsx`: the opened recall.
 - `GraphCanvas`: the spotlight no longer depends on there being a search term. It
   follows the set of matching ids, which is empty without a search or a recall.
@@ -114,7 +122,7 @@ recall was closed or the overview was replaced meanwhile.
 1. Recalls play one after another, never on top of each other: two at once would
    not show which memories belong together. The next one's dim comes up before the
    last one's goes, so the scene does not pump. One that would have to wait more
-   than 3 s is listed only.
+   than 5 s is listed only.
 2. "In the order returned", not "in rank order". A recall can be sorted by time and
    the event does not say so.
 3. Loading has no Undo. It is an `append`, like a live arrival. `expand` would

@@ -1625,6 +1625,7 @@ export default function App() {
                 searchTerm={searchTerm}
                 spotlightIds={(searchActive ? searchScene?.lit : openedRecall.scene?.lit) ?? null}
                 searchDimHold={searchDimHold}
+                recallOpen={recallHasScene}
                 onNodeSelect={handleNodeSelect}
                 onNodeHover={handleNodeHover}
                 gestureControlEnabled={gestureControlEnabled}

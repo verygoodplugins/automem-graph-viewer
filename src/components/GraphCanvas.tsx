@@ -52,6 +52,7 @@ import {
 } from "../hooks/useClusterDetection";
 import { ClusterBoundaries } from "./ClusterBoundaries";
 import { ClusterLabels } from "./ClusterLabels";
+import { RecallTitles } from "./RecallTitles";
 
 interface NodeFocusState {
   depth: number;
@@ -210,6 +211,8 @@ interface GraphCanvasProps {
   // scene does not blink bright between one term's results and the next), or
   // the list's type pills leave none of the drawn results.
   searchDimHold?: boolean;
+  // `spotlightIds` are an opened recall's: name them all, not just the nearest.
+  recallOpen?: boolean;
   onReheatReady?: (reheat: () => void) => void;
   onResetViewReady?: (resetView: () => void) => void;
   // Hands the parent the simulated nodes, which carry the live x/y/z. Called
@@ -264,6 +267,7 @@ export function GraphCanvas({
   searchTypeFilter,
   spotlightIds,
   searchDimHold,
+  recallOpen,
   onReheatReady,
   onResetViewReady,
   onLayoutNodesChange,
@@ -413,6 +417,7 @@ export function GraphCanvas({
           searchTypeFilter={searchTypeFilter}
           spotlightIds={spotlightIds}
           searchDimHold={searchDimHold}
+          recallOpen={recallOpen}
           onReheatReady={onReheatReady}
           onResetViewReady={onResetViewReady}
           onCameraStateChange={setCameraState}
@@ -504,6 +509,7 @@ function Scene({
   searchTypeFilter,
   spotlightIds,
   searchDimHold = false,
+  recallOpen = false,
   onReheatReady,
   onResetViewReady,
   onCameraStateChange,
@@ -1715,7 +1721,23 @@ function Scene({
             hoveredNode={hoveredNode}
             labelFadeDistance={displayConfig.labelFadeDistance}
             matchingIds={matchingIds}
+            recallOpen={recallOpen && spotlightActive}
             isShown={isShown}
+            animatedPositions={animPositions}
+            nodeIdToIdx={nodeIdToIdx}
+          />
+        )}
+        {displayConfig.showLabels && (
+          <RecallTitles
+            nodes={layoutNodes}
+            pinnedIds={recallOpen && spotlightActive ? matchingIds : null}
+            labelledIds={[selectedNode?.id, hoveredNode?.id]}
+            isShown={isShown}
+            radiusOf={(node) =>
+              node.radius *
+              importanceSizeFactor(relativeImportance(node.importance, importanceScale)) *
+              displayConfig.nodeSizeScale
+            }
             animatedPositions={animPositions}
             nodeIdToIdx={nodeIdToIdx}
           />
@@ -2872,6 +2894,7 @@ interface LODLabelsProps {
   matchingIds: Set<string>;
   isShown: (id: string) => boolean;
   labelFadeDistance?: number;
+  recallOpen: boolean;
   animatedPositions: React.MutableRefObject<Float32Array>;
   nodeIdToIdx: Map<string, number>;
 }
@@ -2883,6 +2906,7 @@ function LODLabels({
   matchingIds,
   isShown,
   labelFadeDistance = LABEL_DISTANCE_THRESHOLD,
+  recallOpen,
   animatedPositions,
   nodeIdToIdx,
 }: LODLabelsProps) {
@@ -2894,6 +2918,9 @@ function LODLabels({
   useFrame(() => {
     const cameraPos = camera.position;
     const ap = animatedPositions.current;
+    // While a recall's results are named (RecallTitles), no others.
+    const titled =
+      activity.titles && (recallOpen || activity.recede(performance.now()) > 0);
 
     const priorityNodes: SimulationNode[] = [];
     const nearbyNodes: { node: SimulationNode; distance: number }[] = [];
@@ -2909,6 +2936,7 @@ function LODLabels({
         priorityNodes.push(node);
         return;
       }
+      if (titled) return;
 
       const px = ap.length > i * 3 ? ap[i * 3] : (node.x ?? 0);
       const py = ap.length > i * 3 + 1 ? ap[i * 3 + 1] : (node.y ?? 0);

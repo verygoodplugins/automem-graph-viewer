@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLiveActivity } from '@/hooks/useLiveActivity'
 import { usePersistentState } from '@/hooks/usePersistentState'
 import type { ExpandableGraph } from '@/hooks/useExpandableGraph'
+import { activity } from '@/lib/activity'
+import { memoryTitle } from '@/lib/memoryTitle'
 import type { RecallRef } from '@/lib/streamEvents'
 import { ActivityTicker } from './ActivityTicker'
 
@@ -54,6 +56,20 @@ export function LiveActivityPanel({
   const [showText, setShowText] = useState(false)
   const [collapsed, setCollapsed] = usePersistentState('automem_live_collapsed', false)
 
+  // The same switch names a recall's results on the graph.
+  useEffect(() => {
+    activity.setTitles(showText)
+    return () => activity.setTitles(false)
+  }, [showText])
+  const contentById = useMemo(
+    () => (showText ? new Map(graph.nodes.map((n) => [n.id, n.content])) : null),
+    [showText, graph.nodes],
+  )
+  const titleOf = (id: string) => {
+    const content = contentById?.get(id)
+    return content && memoryTitle(content)
+  }
+
   const live = useLiveActivity({
     enabled: true,
     paused,
@@ -74,6 +90,7 @@ export function LiveActivityPanel({
       onTogglePaused={() => setPaused((p) => !p)}
       showText={showText}
       onToggleShowText={() => setShowText((v) => !v)}
+      titleOf={titleOf}
       collapsed={collapsed}
       onToggleCollapsed={() => setCollapsed((c) => !c)}
       nodeIds={selectableIds}
