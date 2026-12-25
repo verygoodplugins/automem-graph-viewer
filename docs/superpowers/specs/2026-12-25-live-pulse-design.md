@@ -129,8 +129,8 @@ selected, firing node does not blow out the bloom.
 
 The legend is the written form of this table. If `GraphCanvas` spends brightness
 on anything else, the legend is wrong. Change them together. A dot moves along a
-link only when something travelled it: the older ambient edge particles, which
-drifted along links and meant nothing, were removed (#33).
+link only for a hop ripple, a found path or a live event: the older ambient edge
+particles, which drifted along links and meant nothing, were removed (#33).
 
 Fixed in passing (#34): a node hidden by time travel is animated down to scale
 0, and the buffer was read as `scale || 1`, so a node that landed on exactly 0
@@ -288,9 +288,10 @@ Fibonacci index put every late arrival at the same pole).
    week must not open with last week's reveal still on.
 3. **The recency shimmer was removed**, not kept alongside. Two meanings for one
    channel is the thing being fixed.
-4. **Ambient edge particles were removed** (#33). They ignored the edge
-   filters, floated off the curved links and switched off above 2,000 links.
-   Activity pulses are now the only dots that travel along a link.
+4. **Ambient edge particles were left alone** in this change. They ignored the
+   edge filters, floated off the curved links and switched off above 2,000
+   links. The owner later decided to remove them (#33), so activity pulses are
+   now the only dots that travel along a link.
 5. **`consolidation.run` shows no timing or count.** The server's `elapsed_ms`
    for that event is wrong (automem#328) and `affected_count` is 0 for decay
    (automem#323).
