@@ -299,8 +299,6 @@ export default function App() {
   >(null)
   const inspectorPanelRef = useRef<ImperativePanelHandle>(null)
   const [isInspectorOpen, setIsInspectorOpen] = useState(false)
-  // Open, or closed with something in it to pull back out.
-  const inspectorUsable = isInspectorOpen || selectedNode !== null || searchTerm.trim() !== ''
   // Id we last flew the camera to, so search-box edits (which also retrigger the
   // effect below via searchTerm) don't re-fly to an already-centered node.
   const lastNavigatedIdRef = useRef<string | null>(null)
@@ -335,6 +333,11 @@ export default function App() {
       pendingFlyRef.current = false
     }
   }, [selectedNode, searchTerm])
+
+  const [isInspectorDragging, setIsInspectorDragging] = useState(false)
+  const inspectorHasContent = selectedNode !== null || searchTerm.trim() !== ''
+  // Open, or closed with something in it to pull back out.
+  const inspectorUsable = isInspectorOpen || inspectorHasContent
 
   const handleGestureStateChange = useCallback((state: GestureState) => {
     setGestureState(state)
@@ -1527,9 +1530,18 @@ export default function App() {
           {/* Resize Handle. The library finds it by its own hit test on the document,
               so pointer-events-none does not stop a grab at the window edge: disabled
               does. Only while there is nothing to show, because a memory whose panel
-              was dragged shut can be pulled back out this way, and because disabling
-              mid-drag makes the library miss the release and ignore the next grab. */}
-          <PanelResizeHandle disabled={!inspectorUsable} tabIndex={inspectorUsable ? 0 : -1} className={`w-1 bg-white/5 hover:bg-white/20 transition-colors cursor-col-resize ${!isInspectorOpen ? 'opacity-0 pointer-events-none focus-visible:opacity-100' : ''}`} />
+              was dragged shut can be pulled back out this way. And never mid-drag:
+              the library would miss the release and ignore the next grab. So a panel
+              that lost its memory mid-drag is closed on release instead. */}
+          <PanelResizeHandle
+            disabled={!inspectorUsable && !isInspectorDragging}
+            tabIndex={inspectorUsable ? 0 : -1}
+            onDragging={(dragging) => {
+              setIsInspectorDragging(dragging)
+              if (!dragging && !inspectorHasContent) inspectorPanelRef.current?.collapse()
+            }}
+            className={`w-1 bg-white/5 hover:bg-white/20 transition-colors cursor-col-resize ${!isInspectorOpen ? 'opacity-0 pointer-events-none focus-visible:opacity-100' : ''}`}
+          />
 
           {/* Inspector Panel */}
           <Panel
@@ -1542,7 +1554,8 @@ export default function App() {
             onExpand={() => setIsInspectorOpen(true)}
             onCollapse={() => setIsInspectorOpen(false)}
             // Keeps what is clipped inside the closed panel out of the Tab order.
-            style={{ visibility: isInspectorOpen ? 'visible' : 'hidden' }}
+            // Spread, because React 18's types do not know the attribute.
+            {...(isInspectorOpen ? {} : { inert: '' })}
           >
             {/* Sidebar view derived from (selectedNode, searchTerm):
                  selected node → detail; else active search → results list; else empty. */}

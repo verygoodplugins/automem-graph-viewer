@@ -760,9 +760,12 @@ function Scene({
       groupRef.current.position.set(0, 0, 0);
       groupRef.current.rotation.set(0, 0, 0);
     }
-    // The graph may still be coasting after a hand let go of it.
+    // The graph may still be coasting after a hand let go of it, and a hand that
+    // holds it has to start over from here or it would pull the graph back.
     grabVelocityRef.current.set(0, 0, 0);
     inertiaActiveRef.current = false;
+    wasGrabbingRef.current = false;
+    wasBimanualRef.current = false;
     const controls = controlsRef.current;
     if (controls) {
       // reset() keeps the glide left over from a drag, which would then carry the
@@ -1285,12 +1288,13 @@ function Scene({
 
     // --- Grab: follow target with damping + inertial coast on release ---
     if (isGrabbing) {
-      // On first frame of grab, capture current world position
+      // On first frame of grab, capture current world position. The deltas count
+      // from where the hand closed, which is earlier when a reset starts it over.
       if (grabDeltas.grabStart || !wasGrabbingRef.current) {
         grabStartPosRef.current = {
-          x: group.position.x,
-          y: group.position.y,
-          z: group.position.z,
+          x: group.position.x - grabDeltas.panX,
+          y: group.position.y - grabDeltas.panY,
+          z: group.position.z - grabDeltas.panZ,
         };
         grabPrevTargetRef.current.set(
           group.position.x,

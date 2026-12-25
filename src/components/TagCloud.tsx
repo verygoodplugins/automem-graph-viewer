@@ -12,6 +12,7 @@
 
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { X, Search, ToggleLeft, ToggleRight, Trash2 } from 'lucide-react'
+import { useModalFocus } from '../hooks/useModalFocus'
 import type { TagData } from '../hooks/useTagCloud'
 import { TYPE_COLORS } from '../lib/palette'
 
@@ -64,6 +65,8 @@ export function TagCloud({
     }
   }, [visible])
 
+  useModalFocus(containerRef, visible)
+
   // Handle escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -90,8 +93,11 @@ export function TagCloud({
     >
       <div
         ref={containerRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-label="Tag cloud"
         className={`
-          relative max-w-3xl w-full mx-4 max-h-[80vh]
+          relative outline-none max-w-3xl w-full mx-4 max-h-[80vh]
           bg-surface-1 backdrop-blur-lg rounded-2xl
           border border-hairline shadow-2xl
           transition-all duration-300 ease-out
