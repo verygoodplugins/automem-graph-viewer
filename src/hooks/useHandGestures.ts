@@ -10,7 +10,7 @@
  */
 
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { Hands, Results, NormalizedLandmarkList } from '@mediapipe/hands'
+import { Hands, Results, NormalizedLandmarkList, VERSION as HANDS_VERSION } from '@mediapipe/hands'
 import { Camera } from '@mediapipe/camera_utils'
 
 // Landmark indices
@@ -208,7 +208,6 @@ export function useHandGestures(options: UseHandGesturesOptions = {}) {
   const cameraRef = useRef<Camera | null>(null)
   const prevStateRef = useRef<GestureState>(DEFAULT_STATE)
   const isInitializedRef = useRef(false)
-  const isCleaningUpRef = useRef(false) // Prevent send() after close()
 
   // Process MediaPipe results
   const onResults = useCallback((results: Results) => {
@@ -320,7 +319,9 @@ export function useHandGestures(options: UseHandGesturesOptions = {}) {
   useEffect(() => {
     if (!enabled || isInitializedRef.current) return
 
-    isCleaningUpRef.current = false
+    // Belongs to this run alone. A shared ref would be reset by the next enable
+    // while this run is still waiting on the camera prompt.
+    let cancelled = false
 
     const initializeHands = async () => {
       // Create video element for camera
@@ -332,7 +333,8 @@ export function useHandGestures(options: UseHandGesturesOptions = {}) {
 
       // Initialize MediaPipe Hands
       const hands = new Hands({
-        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+        // Pinned to the installed package so the wasm and model always match the bundled JS
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${HANDS_VERSION}/${file}`,
       })
 
       hands.setOptions({
@@ -349,15 +351,13 @@ export function useHandGestures(options: UseHandGesturesOptions = {}) {
       const camera = new Camera(video, {
         onFrame: async () => {
           // Guard against calling send() after close()
-          if (isCleaningUpRef.current) return
-          if (handsRef.current && videoRef.current) {
-            try {
-              await handsRef.current.send({ image: videoRef.current })
-            } catch (e) {
-              // Ignore errors during cleanup (BindingError from deleted WASM object)
-              if (!isCleaningUpRef.current) {
-                console.warn('MediaPipe send error:', e)
-              }
+          if (cancelled) return
+          try {
+            await hands.send({ image: video })
+          } catch (e) {
+            // Ignore errors during cleanup (BindingError from deleted WASM object)
+            if (!cancelled) {
+              console.warn('MediaPipe send error:', e)
             }
           }
         },
@@ -367,13 +367,21 @@ export function useHandGestures(options: UseHandGesturesOptions = {}) {
 
       cameraRef.current = camera
       await camera.start()
+      if (cancelled) {
+        // Turned off while the permission prompt was open. Cleanup's stop() had no
+        // stream to stop yet, so release the one that just arrived. Clearing the
+        // video keeps the camera's frame loop from starting.
+        camera.stop()
+        video.srcObject = null
+        return
+      }
       isInitializedRef.current = true
     }
 
     initializeHands().catch(console.error)
 
     return () => {
-      isCleaningUpRef.current = true
+      cancelled = true
       cameraRef.current?.stop()
       cameraRef.current = null
       handsRef.current?.close()
