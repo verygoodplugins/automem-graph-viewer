@@ -36,8 +36,8 @@ interface PathfindingState {
   targetId: string | null
   isSelectingTarget: boolean
   // The path the user stepped to. Null until they step, so the view follows the
-  // best path. Its index is the fallback while a toggle keeps it out of the list.
-  chosen: { key: string; index: number } | null
+  // best path. Its index is the fallback while one of its links is hidden.
+  chosen: { path: PathStep[]; index: number } | null
 }
 
 interface Link {
@@ -247,11 +247,37 @@ function findAlternativePaths(
   return alternatives
 }
 
-/** The same memories in the same order are the same path, whichever links join them */
-function pathKeyOf(path: PathResult): string {
-  return path.path.map(step => step.nodeId).join('\n')
+/**
+ * The path over the same memories by the strongest links that are shown now, or
+ * null if two of them no longer have one
+ */
+function retracePath({ numberOf, links }: Adjacency, steps: PathStep[]): PathResult | null {
+  const path: PathStep[] = [{ nodeId: steps[0].nodeId }]
+  let totalStrength = 0
+  let hopCount = 0
+
+  for (let i = 1; i < steps.length; i++) {
+    const from = numberOf.get(steps[i - 1].nodeId)
+    const to = numberOf.get(steps[i].nodeId)
+    if (from === undefined || to === undefined) return null
+
+    let best: Link | null = null
+    for (const link of links[from]) {
+      if (link.to === to && (!best || link.weight < best.weight)) best = link
+    }
+    if (!best) return null
+
+    path.push({ nodeId: steps[i].nodeId, edgeType: best.type, strength: best.strength })
+    if (best.strength) {
+      totalStrength += best.strength
+      hopCount++
+    }
+  }
+
+  return { path, totalStrength: hopCount > 0 ? totalStrength / hopCount : 0, hopCount }
 }
 
+/** The same memories in the same order are the same path, whichever links join them */
 function pathsEqual(path1: PathStep[], path2: PathStep[]): boolean {
   if (path1.length !== path2.length) return false
   return path1.every((step, i) => step.nodeId === path2[i].nodeId)
@@ -269,23 +295,32 @@ export function usePathfinding({ nodes: _nodes, edges, relationshipVisibility }:
   // Derived, not stored: hiding or showing a relationship type, an expansion and
   // a live link all change which paths there are. Costs nothing until both ends
   // are picked.
-  const paths = useMemo(() => {
-    if (!sourceId || !targetId) return NO_PATHS
+  const found = useMemo(() => {
+    if (!sourceId || !targetId) return null
     const adjacency = buildAdjacency(edges, relationshipVisibility)
     const source = adjacency.numberOf.get(sourceId)
     const target = adjacency.numberOf.get(targetId)
-    if (source === undefined || target === undefined) return NO_PATHS
+    if (source === undefined || target === undefined) return null
     const primaryPath = dijkstra(adjacency, source, target)
-    if (!primaryPath) return NO_PATHS
-    return [primaryPath, ...findAlternativePaths(adjacency, source, target, primaryPath)]
+    if (!primaryPath) return null
+    const paths = [primaryPath, ...findAlternativePaths(adjacency, source, target, primaryPath)]
+    return { adjacency, paths }
   }, [sourceId, targetId, edges, relationshipVisibility])
 
-  // Found on read, so the path the user stepped to stays put when the list around
-  // it changes, and comes back when its own links are shown again.
+  // The search returns a few paths, so a toggle or a live link can push out the
+  // one the user stepped to. It stays in the list for as long as its links are
+  // shown. Separate from the search, so that stepping does not run it again.
+  const paths = useMemo(() => {
+    if (!found) return NO_PATHS
+    if (!chosen || found.paths.some(path => pathsEqual(path.path, chosen.path))) return found.paths
+    const kept = retracePath(found.adjacency, chosen.path)
+    return kept ? [...found.paths, kept] : found.paths
+  }, [found, chosen])
+
   const pathCount = paths.length
   const activePath = useMemo(() => {
     if (!chosen) return 0
-    const index = paths.findIndex(path => pathKeyOf(path) === chosen.key)
+    const index = paths.findIndex(path => pathsEqual(path.path, chosen.path))
     return index !== -1 ? index : Math.min(chosen.index, Math.max(0, paths.length - 1))
   }, [paths, chosen])
   const currentPath = paths[activePath] ?? null
@@ -333,7 +368,7 @@ export function usePathfinding({ nodes: _nodes, edges, relationshipVisibility }:
   const stepPath = useCallback((step: 1 | -1) => {
     if (paths.length === 0) return
     const index = (activePath + step + paths.length) % paths.length
-    setState(prev => ({ ...prev, chosen: { key: pathKeyOf(paths[index]), index } }))
+    setState(prev => ({ ...prev, chosen: { path: paths[index].path, index } }))
   }, [paths, activePath])
   const nextPath = useCallback(() => stepPath(1), [stepPath])
   const previousPath = useCallback(() => stepPath(-1), [stepPath])
