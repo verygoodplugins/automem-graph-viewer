@@ -3,9 +3,8 @@
  *
  * Resting light is meant to rank memories against each other (size is how
  * connected they are, see lib/connectionScale). The raw 0..1 importance cannot
- * do that on a real store: the overview is the top slice by importance, so 2,000
- * memories out of 15,000 can all sit between 0.90 and 1.00 and every node comes
- * out equally bright.
+ * do that on a real store: the overview is the top slice by importance, so all of
+ * them can sit close to the top of the scale and come out equally bright.
  *
  * So the scale is the overview's own range. The lowest importance the
  * overview loaded maps to 0, the highest to 1, linearly, and anything merged

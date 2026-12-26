@@ -109,8 +109,8 @@ hop), and a hop that reaches more than 150 memories flashes them dimmer.
 
 **Importance is relative to what is loaded.** The first run against a real
 store showed why the raw value cannot be used: the overview is the top slice
-by importance, and 2,000 memories out of 14,848 all sat between 0.90 and 1.00
-(1,419 of them at exactly 0.90). On the raw value every node was the same size
+by importance, so everything in it sat close to the top of the scale and most of
+it at one and the same value. On the raw value every node was the same size
 (radius 1.85 to 2.0) and the same brightness (1.65 to 1.9). So the scale is the
 overview's own range (`lib/importanceScale.ts`): its lowest importance maps to
 0, its highest to 1, linearly. The reducer records the range at `reset`
@@ -129,8 +129,8 @@ and stacked highlights are capped (`MAX_NODE_GLOW = 6`) so an important,
 selected, firing node does not blow out the bloom.
 
 **Changed 2026-12-26.** Size used to be importance too, at `0.7 + 0.6 * t`. On
-the real store that said the same thing twice and said it weakly: 1,419 of 2,000
-memories share one importance. Links vary far more, so size now shows those. The
+a real store that said the same thing twice and said it weakly: most of what is
+loaded shares one importance. Links vary far more, so size now shows those. The
 halo used to be left to the bloom pass, which starts at a level of luminance: at
 full importance an amber glowed and a blue, violet, indigo or pink did not. It is
 now drawn in the memory's own colour (`lib/nodeHalos.ts`).
@@ -359,7 +359,7 @@ fire kept fading, then finishing and lighting its target after resume.
 Not verified:
 
 - **The production stream, by me.** Testing there needs the real token. Jack
-  ran it through the dev proxy against a 14,848-memory store: recalls listed in
+  ran it through the dev proxy against a large real store: recalls listed in
   the ticker as they happened and 5 new memories were drawn (2,000 to 2,005 in
   view). Reconnects, pause and the caps were not exercised there.
 - **Frame rate under load.** The test browser pane was backgrounded (1 fps

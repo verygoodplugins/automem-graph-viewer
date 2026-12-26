@@ -229,6 +229,7 @@ export function ActivityTicker({
           className={iconClass(paused)}
           title={paused ? 'Resume live activity' : 'Pause live activity'}
           aria-label="Pause live activity"
+          data-pauses-activity
           aria-pressed={paused}
         >
           {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}

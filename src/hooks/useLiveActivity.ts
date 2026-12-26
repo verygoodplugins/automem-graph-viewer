@@ -12,7 +12,7 @@ import {
 import { currentRelationType, getEdgeStyle } from '@/lib/edgeStyles'
 import { claimOwnRecall } from '@/lib/ownRecalls'
 import { describeEvent, recallResultIds, type ActivityItem } from '@/lib/streamEvents'
-import { idleFor } from '@/lib/userIdle'
+import { idleFor, onUserAction } from '@/lib/userIdle'
 import type { RawNode } from '@/lib/normalizeNode'
 import type { GraphEdge } from '@/lib/types'
 import type { ExpandableGraph } from './useExpandableGraph'
@@ -806,6 +806,18 @@ export function useLiveActivity({
   useEffect(() => {
     if (focusKey != null) stopRecallFlash()
   }, [focusKey, stopRecallFlash])
+  // And so does coming back to the one that is open: a recall only plays over it
+  // while nobody is there, and one that is waiting for its turn must not start on
+  // them. The Pause button is there to look at what is playing, so it keeps it.
+  useEffect(
+    () =>
+      onUserAction(({ target }) => {
+        if (focusKeyRef.current == null || recallPlayingRef.current.length === 0) return
+        if (target instanceof Element && target.closest('[data-pauses-activity]')) return
+        stopRecallFlash()
+      }),
+    [stopRecallFlash],
+  )
 
   const applyToScene = useCallback(
     (event: StreamEvent) => {

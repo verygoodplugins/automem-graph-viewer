@@ -76,7 +76,7 @@ const SELECTION_DEFAULT_OPACITY = 0.15;
 // that starts at a level of luminance, so the hue would decide (lib/nodeHalos).
 //
 // "Importance" here is RELATIVE to the loaded overview: a real store's overview
-// is its top slice, 2,000 memories all between 0.90 and 1.00, and the raw value
+// is its top slice, all of it close to the top of the scale, and the raw value
 // would paint every one of them the same. Bottom of the loaded range -> 0.5x,
 // 0.2 -> ~0.72x, middle -> ~1.08x, top -> 1.9x.
 // Size says something else: how connected a memory is (lib/connectionScale).
