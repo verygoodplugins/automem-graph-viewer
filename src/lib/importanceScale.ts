@@ -56,8 +56,8 @@ export function relativeImportance(
 
 /** Resting light of the least important memory in view. Dimming goes below it. */
 export const RESTING_BRIGHTNESS_FLOOR = 0.5
-/** And of the most important one. Below a search match (2.0), which must stand out. */
-const RESTING_BRIGHTNESS_TOP = 1.9
+/** And of the most important one. Below a search match (2.6), which must stand out. */
+const RESTING_BRIGHTNESS_TOP = 2.3
 /** Below 1: more of the contrast goes to the lower half, where most of an overview sits. */
 const RESTING_CURVE = 0.8
 
@@ -73,4 +73,20 @@ export function restingBrightness(relative: number): number {
     RESTING_BRIGHTNESS_FLOOR *
     Math.pow(RESTING_BRIGHTNESS_TOP / RESTING_BRIGHTNESS_FLOOR, Math.pow(i, RESTING_CURVE))
   )
+}
+
+/** Linear luminance a colour needs to glow at full light. A little over amber's, the lightest type. */
+const HALO_LUMINANCE = 0.48
+
+/**
+ * A halo is light over a threshold of LUMINANCE, and at the same light an indigo
+ * has less than half the luminance of an amber. Left alone, the hue would decide
+ * who glows: the most important Decision would and the most important Memory
+ * would not. This is how much white evens a colour out, 0..1. White and not more
+ * light, because more light clips a blue to cyan and a violet to pink, and hue
+ * says which type a memory is.
+ */
+export function haloTint(luminance: number): number {
+  if (!(luminance >= 0) || luminance >= HALO_LUMINANCE) return 0
+  return (HALO_LUMINANCE - luminance) / (1 - luminance)
 }
