@@ -314,6 +314,7 @@ const NodeLabel = memo(function NodeLabel({ id, content, type, order, labels }: 
   const group = useRef<THREE.Group>(null);
   const body = useRef<THREE.Group>(null);
   const title = useRef<LabelText>(null);
+  const [material] = useState(() => overlayTextMaterial.clone());
   useLayoutEffect(() => {
     if (!group.current || !body.current || !title.current) return;
     labels.set(id, { group: group.current, body: body.current, title: title.current });
@@ -335,7 +336,7 @@ const NodeLabel = memo(function NodeLabel({ id, content, type, order, labels }: 
             outlineWidth={OUTLINE}
             outlineColor="#000000"
             renderOrder={order}
-            material={overlayTextMaterial}
+            material={material}
           >
             {content.length > 30 ? `${content.slice(0, 30)}...` : content}
           </Text>
@@ -348,7 +349,7 @@ const NodeLabel = memo(function NodeLabel({ id, content, type, order, labels }: 
               outlineWidth={OUTLINE * TYPE_SIZE}
               outlineColor="#000000"
               renderOrder={order}
-              material={overlayTextMaterial}
+              material={material}
             >
               {type}
             </Text>
