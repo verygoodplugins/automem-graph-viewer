@@ -16,8 +16,9 @@
  *    a flash that is a few memories out of thousands can be seen at all.
  *
  * Everything that animates activity goes through here — a click's hop ripple,
- * a found path, and the production event stream — so the scene has one visual
- * vocabulary and the renderer has one thing to read.
+ * a found path, an expansion (all three staged in lib/choreography.ts), and the
+ * production event stream — so the scene has one visual vocabulary and the
+ * renderer has one thing to read.
  *
  * This is deliberately a plain module singleton (like `soundManager`), not
  * React state: fires arrive in bursts from a network stream and are read once
@@ -466,6 +467,22 @@ class ActivityBus {
     this.notify()
   }
 
+  /** Let go of the traces of `group` that `keep` does not pick: they fade. */
+  retainTraces(group: string, keep: (t: LinkTrace) => boolean): void {
+    const now = performance.now()
+    this.traces = this.traces.filter((t) => t.group !== group || keep(t) || this.letGo(t, now))
+    this.notify()
+  }
+
+  /** Start fading a trace out. False if nothing of it can be seen. */
+  private letGo(t: LinkTrace, now: number): boolean {
+    if (t.released) return true
+    const level = this.traceLevel(t, now)
+    if (level <= 0) return false
+    t.released = { at: now, reach: this.traceReach(t, now), level }
+    return true
+  }
+
   /** How much of the link is lit, 0..1 from its source. */
   traceReach(t: LinkTrace, now: number): number {
     if (t.released) return t.released.reach
@@ -732,13 +749,7 @@ class ActivityBus {
       return true
     })
     this.pulses = this.pulses.filter((p) => p.group !== group)
-    this.traces = this.traces.filter((t) => {
-      if (t.group !== group || t.released) return true
-      const level = this.traceLevel(t, realNow)
-      if (level <= 0) return false
-      t.released = { at: realNow, reach: this.traceReach(t, realNow), level }
-      return true
-    })
+    this.traces = this.traces.filter((t) => t.group !== group || this.letGo(t, realNow))
     this.growths.forEach((g, key) => {
       if (g.group !== group) return
       const reach = this.growth(key, realNow)?.reach
@@ -801,149 +812,3 @@ class ActivityBus {
 }
 
 export const activity = new ActivityBus()
-
-// ---------------------------------------------------------------------------
-// Staged animations built on the primitive
-// ---------------------------------------------------------------------------
-
-export interface RippleEdge {
-  source: string
-  target: string
-  strength?: number
-}
-
-export interface RippleOptions {
-  /** How many hops out to travel (default 3 — matches selection-focus depth). */
-  maxDepth?: number
-  /** Time per hop, ms. Slow enough to read as a sequence (~2.4 hops/s). */
-  hopMs?: number
-  /** Travelling dots per hop; nodes past the cap still light, without a dot. */
-  maxPulsesPerHop?: number
-  group?: string
-}
-
-export interface RippleResult {
-  /** Memories reached at hop 1, 2, … (may be shorter than maxDepth). */
-  hops: number[]
-  /** Total running time, ms. */
-  durationMs: number
-}
-
-const RIPPLE_GROUP = 'ripple'
-const RIPPLE_FALLOFF = [1.15, 1, 0.72, 0.5, 0.36]
-/** Share of the pulse pool one ripple may stage. */
-const RIPPLE_POOL_SHARE = 0.8
-/** Hop width past which the flash is scaled down. */
-const RIPPLE_CROWD = 150
-
-/**
- * Hop-by-hop ripple outward from `centerId` over the given edges, treated as
- * undirected reachability (the same reading the selection-focus dimming uses).
- *
- * This shows a memory's NEIGHBOURHOOD in the loaded graph. It is not a picture
- * of recall: recall is vector + keyword seeding with at most one optional hop,
- * so callers must caption it as neighbourhood, never as "how recall works".
- */
-export function rippleFrom(
-  centerId: string,
-  edges: readonly RippleEdge[],
-  opts: RippleOptions = {},
-): RippleResult {
-  const maxDepth = opts.maxDepth ?? 3
-  const hopMs = opts.hopMs ?? 420
-  // A whole ripple is staged at once, so its dots must fit the pulse pool with
-  // room left over for live events that arrive while it plays.
-  const maxPulsesPerHop =
-    opts.maxPulsesPerHop ?? Math.floor((MAX_PULSES * RIPPLE_POOL_SHARE) / Math.max(1, maxDepth))
-  const group = opts.group ?? RIPPLE_GROUP
-
-  activity.cancelGroup(group)
-
-  const adjacency = new Map<string, { id: string; strength: number }[]>()
-  const link = (a: string, b: string, strength: number) => {
-    let list = adjacency.get(a)
-    if (!list) {
-      list = []
-      adjacency.set(a, list)
-    }
-    list.push({ id: b, strength })
-  }
-  for (const e of edges) {
-    const strength = typeof e.strength === 'number' ? e.strength : 0.5
-    link(e.source, e.target, strength)
-    link(e.target, e.source, strength)
-  }
-
-  activity.fireNode(centerId, { intensity: RIPPLE_FALLOFF[0], group })
-
-  const seen = new Set<string>([centerId])
-  let frontier = [centerId]
-  const hops: number[] = []
-
-  for (let depth = 1; depth <= maxDepth && frontier.length > 0; depth++) {
-    // Tree edges for this hop: the first parent to reach a child wins.
-    const reached: { parent: string; child: string; strength: number }[] = []
-    for (const parent of frontier) {
-      const neighbors = adjacency.get(parent)
-      if (!neighbors) continue
-      for (const n of neighbors) {
-        if (seen.has(n.id)) continue
-        seen.add(n.id)
-        reached.push({ parent, child: n.id, strength: n.strength })
-      }
-    }
-    if (reached.length === 0) break
-    hops.push(reached.length)
-
-    // Strongest links carry the travelling dots when the hop is too wide.
-    if (reached.length > maxPulsesPerHop) {
-      reached.sort((a, b) => b.strength - a.strength)
-    }
-    // A very wide hop (a hub with hundreds of links) is dimmed so it reads as
-    // a wave, not a full-screen flash.
-    const crowd =
-      reached.length > RIPPLE_CROWD ? Math.max(0.4, RIPPLE_CROWD / reached.length) : 1
-    const intensity = RIPPLE_FALLOFF[Math.min(depth, RIPPLE_FALLOFF.length - 1)] * crowd
-    const start = (depth - 1) * hopMs
-    // travel + the largest stagger stays inside one hop, so a node has always
-    // been lit by its own hop before the next hop leaves it.
-    const travel = hopMs * 0.7
-    const staggerStep = (hopMs * 0.2) / 10
-    for (let i = 0; i < reached.length; i++) {
-      const { parent, child } = reached[i]
-      // A little deterministic stagger so a wide hop reads as a wave front,
-      // not a single camera flash.
-      const stagger = ((i * 37) % 11) * staggerStep
-      if (i < maxPulsesPerHop) {
-        activity.firePulse(parent, child, {
-          delayMs: start + stagger,
-          durationMs: travel,
-          intensity,
-          group,
-        })
-      } else {
-        activity.fireNode(child, { delayMs: start + stagger + travel, intensity, group })
-      }
-    }
-    frontier = reached.map((r) => r.child)
-  }
-
-  return { hops, durationMs: hops.length * hopMs + FIRE_DECAY_MS }
-}
-
-/** Run one pulse down an ordered list of node ids (a found path). */
-export function pulsePath(nodeIds: readonly string[], opts: { hopMs?: number; group?: string } = {}): void {
-  const hopMs = opts.hopMs ?? 380
-  const group = opts.group ?? 'path'
-  activity.cancelGroup(group)
-  if (nodeIds.length === 0) return
-  activity.fireNode(nodeIds[0], { intensity: 1.15, group })
-  for (let i = 0; i < nodeIds.length - 1; i++) {
-    activity.firePulse(nodeIds[i], nodeIds[i + 1], {
-      delayMs: i * hopMs,
-      durationMs: hopMs * 0.9,
-      intensity: 1.1,
-      group,
-    })
-  }
-}

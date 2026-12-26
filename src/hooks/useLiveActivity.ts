@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { connectActivityStream, type StreamEvent, type StreamStatus } from '@/api/stream'
 import { fetchGraphNeighbors, getSnapshotCap } from '@/api/client'
-import { activity, BACKDROP_IN_MS, LIVE_GROUP, LIVE_GROUPS, LIVE_RECALL_GROUP } from '@/lib/activity'
+import {
+  activity,
+  BACKDROP_IN_MS,
+  linkKey,
+  LIVE_GROUP,
+  LIVE_GROUPS,
+  LIVE_RECALL_GROUP,
+} from '@/lib/activity'
 import { currentRelationType, getEdgeStyle } from '@/lib/edgeStyles'
 import { claimOwnRecall } from '@/lib/ownRecalls'
 import { describeEvent, recallResultIds, type ActivityItem } from '@/lib/streamEvents'
+import { idleFor } from '@/lib/userIdle'
 import type { RawNode } from '@/lib/normalizeNode'
 import type { GraphEdge } from '@/lib/types'
 import type { ExpandableGraph } from './useExpandableGraph'
@@ -21,7 +29,7 @@ import type { ExpandableGraph } from './useExpandableGraph'
  * What it deliberately does NOT do:
  *  - load what a RECALL returned. Only results already drawn flash. The row says
  *    how many that is, and opening it offers to load the rest (useOpenRecall).
- *  - flash a recall late, over the user's own focus, or for the viewer's own
+ *  - flash a recall late, over what the user is doing, or for the viewer's own
  *    search. Those are listed only (see `flashRecall`).
  *  - remove a deleted memory. The graph is append-only (index stability), so a
  *    deleted node flashes and stays until the next overview reload.
@@ -74,18 +82,36 @@ const MAX_REMOVED = 500
 const MAX_PAUSED_ENRICHED = 200
 /** The server names this many of a recall's results at most. */
 const MAX_RECALL_IDS = 25
-/** Time between two results of one recall flashing. */
-const RECALL_STEP_MS = 100
+/** Time between two results of one recall flashing: slow enough to read, */
+const RECALL_STEP_MS = 220
+/** but all of them are lit this long after the first. */
+const RECALL_SPREAD_MS = 3000
 /** The scene starts to step back this long before the first result flashes. */
-const RECALL_LEAD_MS = 250
+const RECALL_LEAD_MS = 400
 /**
- * How long the results stay lit, with the rest dimmed, after the last one has
- * flashed. Recalls play one after another and the next starts as this ends: two
- * at once would read as one.
+ * How long the results stay lit and named, with the rest dimmed, after the last
+ * one has flashed. Recalls play one after another and the next starts as this
+ * ends: two at once would read as one. With one waiting, the shorter hold does.
  */
-const RECALL_HOLD_MS = 2500
+const RECALL_HOLD_MS = 4000
+const RECALL_MIN_HOLD_MS = 1500
 /** A recall that would have to wait longer than this is listed only. */
-const RECALL_MAX_WAIT_MS = 5000
+const RECALL_MAX_WAIT_MS = 10000
+/**
+ * A selection or an opened recall keeps the scene to itself for this long after
+ * the user last did something. After that a live recall plays over it: the viewer
+ * can be left open to watch without anything having to be closed first.
+ */
+const RECALL_IDLE_MS = 10000
+
+/** Links of a wiring draw themselves in one after another. */
+const LINK_LEAD_MS = 600
+const LINK_STEP_MS = 180
+const LINK_SPREAD_MS = 2400
+const LINK_MS = 1400
+const LINK_HOLD_MS = 2500
+/** A pulled-in neighbour starts to grow just before its link gets there. */
+const BIRTH_LEAD_MS = 250
 
 export interface LiveActivityOptions {
   enabled: boolean
@@ -103,10 +129,14 @@ export interface LiveActivityOptions {
   types: readonly string[]
   /**
    * The memories a recall may flash: drawn, and not dimmed by a filter. Null
-   * while the user's own focus (a search, a selection, a path, an opened
-   * recall) has the scene.
+   * while the scene is the user's own (a search or a path).
    */
   recallFlashIds: ReadonlySet<string> | null
+  /**
+   * What the user is looking into, if anything: the selected memory or the opened
+   * recall. A live recall waits until they have left it alone (RECALL_IDLE_MS).
+   */
+  focusKey: unknown
 }
 
 export interface LiveActivity {
@@ -460,10 +490,11 @@ function createLiveWiring(ctx: () => WiringContext) {
 
     const now = performance.now()
     nodes.forEach((n) => landed.set(n.id, now))
-    g.append({ nodes, edges, anchors })
-
     const born = !!opts.birth && !centerInView
-    if (born) activity.fireNode(center.id, { intensity: 1.3, delayMs: 120, group: LIVE_GROUP })
+    if (born) activity.fireNode(center.id, { intensity: 1.2, delayMs: 200, group: LIVE_GROUP })
+    // Set before the graph has them, so the first frame that does knows to wait.
+    // One that no link below brings in simply grows in with the rest.
+    nodes.forEach((n) => activity.bear(n.id, { group: LIVE_GROUP }))
 
     // Draw the new links in. A link an event announced travels the way the
     // event said; the rest fan out from the memory that was just wired.
@@ -473,8 +504,11 @@ function createLiveWiring(ctx: () => WiringContext) {
       )
     // Announced links first: the one the ticker just listed always gets its pulse.
     const ordered = [...fresh.filter((e) => hintFor(e)), ...fresh.filter((e) => !hintFor(e))]
-    const stagger = Math.min(90, 900 / Math.max(1, ordered.length))
-    ordered.slice(0, MAX_LINK_PULSES).forEach((e, i) => {
+    const linked = new Set(g.edges.map((e) => linkKey(e.source, e.target)))
+    const waiting = new Set(nodes.map((n) => n.id))
+    waiting.delete(center.id)
+    const step = Math.min(LINK_STEP_MS, LINK_SPREAD_MS / Math.max(1, ordered.length))
+    ordered.forEach((e, i) => {
       const hint = hintFor(e)
       let from = e.source
       let to = e.target
@@ -486,13 +520,22 @@ function createLiveWiring(ctx: () => WiringContext) {
         to = e.source
       }
       if (from === to) return
-      activity.firePulse(from, to, {
-        delayMs: 300 + i * stagger,
-        durationMs: 700,
-        intensity: 1.1,
-        group: LIVE_GROUP,
-      })
+      const delayMs = LINK_LEAD_MS + i * step
+      const key = linkKey(from, to)
+      const trace = { holdMs: LINK_HOLD_MS, intensity: 0.9, grows: !linked.has(key) }
+      linked.add(key)
+      // A neighbour pulled in with it grows in as the light reaches it, or before
+      // the light leaves it.
+      for (const id of [from, to]) {
+        if (!waiting.delete(id)) continue
+        const at = id === to ? delayMs + LINK_MS - BIRTH_LEAD_MS : delayMs - BIRTH_LEAD_MS
+        activity.bear(id, { delayMs: at, group: LIVE_GROUP })
+      }
+      const timing = { delayMs, durationMs: LINK_MS, group: LIVE_GROUP }
+      if (i < MAX_LINK_PULSES) activity.firePulse(from, to, { ...timing, trace })
+      else activity.traceLink(from, to, { ...timing, ...trace })
     })
+    g.append({ nodes, edges, anchors })
 
     return born
   }
@@ -544,9 +587,17 @@ function createLiveWiring(ctx: () => WiringContext) {
         const hasB = inView(b)
         const link: LinkHint = { from: a, to: b, relation, strength: num(d.strength) }
         if (hasA && hasB) {
-          ctx().graph.append({ nodes: [], edges: [announcedEdge(link)] })
-          activity.fireNode(a, { intensity: 1.1, group: LIVE_GROUP })
-          activity.firePulse(a, b, { delayMs: 120, durationMs: 760, intensity: 1.2, group: LIVE_GROUP })
+          const g = ctx().graph
+          const key = linkKey(a, b)
+          const grows = !g.edges.some((e) => linkKey(e.source, e.target) === key)
+          activity.fireNode(a, { group: LIVE_GROUP })
+          activity.firePulse(a, b, {
+            delayMs: 300,
+            durationMs: LINK_MS,
+            group: LIVE_GROUP,
+            trace: { holdMs: LINK_HOLD_MS, intensity: 1, grows },
+          })
+          g.append({ nodes: [], edges: [announcedEdge(link)] })
           return
         }
         if (hasA || hasB) {
@@ -634,6 +685,7 @@ export function useLiveActivity({
   minImportance,
   types,
   recallFlashIds,
+  focusKey,
 }: LiveActivityOptions): LiveActivity {
   const [status, setStatus] = useState<StreamStatus>('off')
   const [items, setItems] = useState<ActivityItem[]>([])
@@ -650,6 +702,8 @@ export function useLiveActivity({
 
   const recallFlashIdsRef = useRef(recallFlashIds)
   recallFlashIdsRef.current = recallFlashIds
+  const focusKeyRef = useRef(focusKey)
+  focusKeyRef.current = focusKey
 
   const keyRef = useRef(0)
   const itemBufferRef = useRef<ActivityItem[]>([])
@@ -702,27 +756,32 @@ export function useLiveActivity({
    * Flash the results of a recall that are drawn, in the order returned. All
    * equally bright (brightness is not rank) and with no dots (nothing travelled
    * along a link). The rest of the scene steps back meanwhile: a few memories
-   * out of thousands are easy to miss. Called only for a recall that arrives while the scene is
-   * live: a flash means "just now", so one held by a pause or an overview load
-   * is never played later.
+   * out of thousands are easy to miss. Called only for a recall that arrives
+   * while the scene is live: a flash means "just now", so one held by a pause or
+   * an overview load is never played later.
    */
   const flashRecall = useCallback((event: StreamEvent) => {
     const { graph: g, snapshotKey: key } = latest.current
     const drawn = recallFlashIdsRef.current
     if (key == null || g.source !== key || !drawn) return
+    if (focusKeyRef.current != null && idleFor() < RECALL_IDLE_MS) return
     const ids = recallResultIds(event)?.filter((id) => drawn.has(id)) ?? []
     if (ids.length === 0) return
-    const now = performance.now()
     // Its dim comes up while the last one is still held, so the scene does not
-    // brighten in between.
+    // brighten in between. The last one gives way as soon as it has been seen.
+    activity.yieldBackdrops(LIVE_RECALL_GROUP)
+    const now = performance.now()
     const wait = Math.max(0, activity.heldUntil(LIVE_RECALL_GROUP) - BACKDROP_IN_MS - now)
     if (wait > RECALL_MAX_WAIT_MS) return
-    const lit = ids.map((id, i) => ({
-      id,
-      delayMs: wait + RECALL_LEAD_MS + i * RECALL_STEP_MS,
-    }))
-    const holdMs = RECALL_LEAD_MS + ids.length * RECALL_STEP_MS + RECALL_HOLD_MS
-    activity.openBackdrop(lit, { delayMs: wait, holdMs, group: LIVE_RECALL_GROUP })
+    const step = Math.min(RECALL_STEP_MS, RECALL_SPREAD_MS / ids.length)
+    const lit = ids.map((id, i) => ({ id, delayMs: wait + RECALL_LEAD_MS + i * step }))
+    const allLitMs = RECALL_LEAD_MS + ids.length * step
+    activity.openBackdrop(lit, {
+      delayMs: wait,
+      holdMs: allLitMs + RECALL_HOLD_MS,
+      minHoldMs: allLitMs + RECALL_MIN_HOLD_MS,
+      group: LIVE_RECALL_GROUP,
+    })
     lit.forEach(({ id, delayMs }) => activity.fireNode(id, { delayMs, group: LIVE_RECALL_GROUP }))
     // The wait is capped, so only the last few can still be playing or waiting.
     recallPlayingRef.current =
@@ -743,6 +802,10 @@ export function useLiveActivity({
     if (recallPlayingRef.current.length === 0) return
     stopRecallFlash(recallFlashIds ? (id) => !recallFlashIds.has(id) : undefined)
   }, [recallFlashIds, stopRecallFlash])
+  // So does looking into a memory or a recall. Closing one does not.
+  useEffect(() => {
+    if (focusKey != null) stopRecallFlash()
+  }, [focusKey, stopRecallFlash])
 
   const applyToScene = useCallback(
     (event: StreamEvent) => {
@@ -856,6 +919,9 @@ export function useLiveActivity({
   useEffect(() => {
     wiring.reset()
     stopRecallFlash()
+    // A memory still waiting to grow in may be in the new overview, where it is
+    // simply there.
+    activity.cancelGroup(LIVE_GROUP)
   }, [snapshotKey, wiring, stopRecallFlash])
 
   // The reducer has caught up with the overview: apply what was parked
@@ -888,6 +954,7 @@ export function useLiveActivity({
       handle.close()
       wiring.reset()
       stopRecallFlash()
+      activity.cancelGroup(LIVE_GROUP)
       window.clearTimeout(itemFlushRef.current)
       itemFlushRef.current = undefined
       itemBufferRef.current = []

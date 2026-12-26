@@ -31,8 +31,10 @@ interface LiveActivityPanelProps {
   onSelectNode: (id: string) => void
   /** Memories that are drawn and not dimmed: what "in view" counts for a recall. */
   drawnIds: ReadonlySet<string>
-  /** `drawnIds` while a recall may flash them, null while the user's focus has the scene. */
+  /** `drawnIds` while a recall may flash them, null while a search or a path has the scene. */
   recallFlashIds: ReadonlySet<string> | null
+  /** The memory or recall the user is looking into: a recall waits until they are idle. */
+  recallFocusKey: unknown
   openRecall: RecallRef | null
   onToggleRecall: (recall: RecallRef) => void
 }
@@ -46,6 +48,7 @@ export function LiveActivityPanel({
   onSelectNode,
   drawnIds,
   recallFlashIds,
+  recallFocusKey,
   openRecall,
   onToggleRecall,
 }: LiveActivityPanelProps) {
@@ -78,6 +81,7 @@ export function LiveActivityPanel({
     minImportance,
     types,
     recallFlashIds,
+    focusKey: recallFocusKey,
   })
 
   return (
