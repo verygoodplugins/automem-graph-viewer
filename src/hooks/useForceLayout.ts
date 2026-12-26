@@ -19,6 +19,7 @@ import type {
   ForceConfig,
 } from '../lib/types'
 import { DEFAULT_FORCE_CONFIG } from '../lib/types'
+import { drawnRadius, type ConnectionScale } from '../lib/connectionScale'
 import { collideRadius, linkRestLength, placeNewcomers } from '../lib/placeNewcomers'
 
 // Maps the 0–1 cluster-strength config knob to a real d3 force strength. Tuned
@@ -65,6 +66,12 @@ interface UseForceLayoutOptions {
    * strength-slider drag (same mode) mutates the live force in place instead.
    */
   clusterSignature?: string
+  /**
+   * How connected each memory is, which is the size it is drawn at. Memories
+   * keep apart by that size, so a hub gets the room it takes up. A memory that
+   * gains links grows where it is: this never starts a new layout by itself.
+   */
+  connectionScale?: ConnectionScale | null
 }
 
 interface LayoutState {
@@ -214,6 +221,7 @@ function buildSimulation(
   forceConfig: ForceConfig,
   clusterAnchors: Map<string, { x: number; y: number; z: number }> | undefined,
   clusterForceStrength: number,
+  radiusOf: (id: string) => number,
 ): LayoutSimulation {
   // Create node lookup
   const nodeById = new Map(simNodes.map((n) => [n.id, n]))
@@ -263,7 +271,7 @@ function buildSimulation(
     .force(
       'collision',
       forceCollide()
-        .radius((d: SimulationNode) => collideRadius(d.radius, forceConfig.collisionRadius))
+        .radius((d: SimulationNode) => collideRadius(radiusOf(d.id), forceConfig.collisionRadius))
         .strength(0.7)
     )
     .force(
@@ -324,6 +332,7 @@ function computeLayout(
   edges: GraphEdge[],
   forceConfig: ForceConfig,
   existingNodes: SimulationNode[],
+  radiusOf: (id: string) => number,
   expansionAnchors?: Map<string, string>,
   clusterAnchors?: Map<string, { x: number; y: number; z: number }>,
   clusterForceStrength = 0,
@@ -408,6 +417,7 @@ function computeLayout(
     forceConfig,
     clusterAnchors,
     clusterForceStrength,
+    radiusOf,
   )
 
   // Store simulation reference in cache for reheat / async settling
@@ -484,6 +494,7 @@ function growSettledLayout(
   edges: GraphEdge[],
   forceConfig: ForceConfig,
   settled: SimulationNode[],
+  radiusOf: (id: string) => number,
   expansionAnchors: Map<string, string> | undefined,
   clusterAnchors: Map<string, { x: number; y: number; z: number }> | undefined,
   clusterForceStrength: number,
@@ -499,6 +510,7 @@ function growSettledLayout(
       edges,
       expansionAnchors,
       clusterAnchors,
+      radiusOf,
       linkDistance: forceConfig.linkDistance,
       collisionRadius: forceConfig.collisionRadius,
     })
@@ -516,6 +528,7 @@ function growSettledLayout(
     forceConfig,
     clusterAnchors,
     clusterForceStrength,
+    radiusOf,
   ).alpha(0)
 
   return simNodes
@@ -529,6 +542,7 @@ export function useForceLayout({
   clusterAnchors,
   clusterForceStrength = 0,
   clusterSignature = '',
+  connectionScale,
 }: UseForceLayoutOptions): LayoutState & { reheat: () => void; layoutTick: number } {
   const [isSimulating, setIsSimulating] = useState(false)
   const [layoutTick, setLayoutTick] = useState(0)
@@ -543,6 +557,9 @@ export function useForceLayout({
   // the memo's dependency array.
   const clusterForceStrengthRef = useRef(clusterForceStrength)
   clusterForceStrengthRef.current = clusterForceStrength
+  // The same goes for sizes: they are new on every append.
+  const connectionScaleRef = useRef(connectionScale)
+  connectionScaleRef.current = connectionScale
 
   // Compute layout synchronously (construction + tiny warmup only), with
   // module-level caching. Immune to React Strict Mode double-invocation.
@@ -574,6 +591,8 @@ export function useForceLayout({
 
     const simulation = layoutCache.simulation
     const atRest = simulation !== null && simulation.alpha() <= SETTLED_ALPHA
+    const scale = connectionScaleRef.current
+    const radiusOf = (id: string) => drawnRadius(id, scale)
     const computed =
       sameSettings && atRest && onlyTailChanged(nodes)
         ? growSettledLayout(
@@ -581,6 +600,7 @@ export function useForceLayout({
             edges,
             forceConfig,
             layoutCache.nodes,
+            radiusOf,
             expansionAnchors,
             clusterAnchors,
             clusterForceStrengthRef.current,
@@ -590,6 +610,7 @@ export function useForceLayout({
             edges,
             forceConfig,
             layoutCache.nodes,
+            radiusOf,
             expansionAnchors,
             clusterAnchors,
             clusterForceStrengthRef.current,

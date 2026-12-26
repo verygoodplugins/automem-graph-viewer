@@ -588,6 +588,7 @@ function Scene({
     // live strength-mutation effect — only the firmer relocate-settle runs.
     clusterForceStrength: clusterConfig.clusterStrength,
     clusterSignature: clusterConfig.mode,
+    connectionScale,
   });
 
   // Live, always-current view of the simulated nodes. navigateToNode reads this

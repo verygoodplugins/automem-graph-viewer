@@ -25,7 +25,7 @@ export interface Point {
 export interface PlaceNewcomersOptions {
   /** The settled memories. Only read. */
   placed: readonly SimulationNode[]
-  newcomers: readonly { id: string; radius: number }[]
+  newcomers: readonly { id: string }[]
   /** Every edge in view. Only the ones that touch a newcomer are used. */
   edges: readonly GraphEdge[]
   /**
@@ -35,6 +35,8 @@ export interface PlaceNewcomersOptions {
   expansionAnchors?: ReadonlyMap<string, string>
   /** nodeId → anchor of its cluster, one shared object per cluster. */
   clusterAnchors?: ReadonlyMap<string, Point>
+  /** Radius a memory is drawn with (lib/connectionScale). */
+  radiusOf: (id: string) => number
   linkDistance: number
   collisionRadius: number
 }
@@ -209,6 +211,7 @@ export function placeNewcomers({
   edges,
   expansionAnchors,
   clusterAnchors,
+  radiusOf,
   linkDistance,
   collisionRadius,
 }: PlaceNewcomersOptions): Point[] {
@@ -226,8 +229,8 @@ export function placeNewcomers({
   }
   const { x, y, z, r } = bodies
   let largest = 0
-  const setRadius = (i: number, radius: number) => {
-    r[i] = collideRadius(Number.isFinite(radius) ? radius : 1, collisionRadius)
+  const setRadius = (i: number, id: string) => {
+    r[i] = collideRadius(radiusOf(id), collisionRadius)
     if (r[i] > largest) largest = r[i]
   }
 
@@ -240,7 +243,7 @@ export function placeNewcomers({
   let settled = 0
   for (let i = 0; i < first; i++) {
     const n = placed[i]
-    setRadius(i, n.radius)
+    setRadius(i, n.id)
     x[i] = n.x ?? NaN
     y[i] = n.y ?? NaN
     z[i] = n.z ?? NaN
@@ -260,7 +263,7 @@ export function placeNewcomers({
   const newcomerIndex = new Map<string, number>()
   newcomers.forEach((n, i) => {
     newcomerIndex.set(n.id, first + i)
-    setRadius(first + i, n.radius)
+    setRadius(first + i, n.id)
   })
 
   // --- Ties: what each newcomer wants to be near ---------------------------
