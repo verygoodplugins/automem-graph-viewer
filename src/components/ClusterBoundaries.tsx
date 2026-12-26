@@ -17,14 +17,18 @@ const FADE_DURATION_MS = 1200;
 // nebula against the dark scene. These were near-invisible at 0.12/normal blend.
 const BASE_OPACITY = 0.22;
 const HOVER_OPACITY = 0.45;
+// Dots allocated per cluster; how many are drawn follows the cluster's radius.
+// Enough for a radius of about 340. A lobe bigger than that just gets sparser.
+const MAX_POINTS = 2048;
 
 // Nebula-style point cloud: very small dots distributed through the volume
-function generateNebulaPoints(radius: number, count: number): Float32Array {
+// of a unit sphere, which each cluster scales to its own radius.
+function generateNebulaPoints(count: number): Float32Array {
   const positions = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
     // Random points within the sphere volume (not just surface)
     // Use cube-root distribution for even volume fill
-    const r = radius * Math.cbrt(Math.random());
+    const r = Math.cbrt(Math.random());
     const theta = Math.random() * Math.PI * 2;
     const phi = Math.acos(2 * Math.random() - 1);
 
@@ -50,12 +54,16 @@ function ClusterBoundary({
   const effectiveTarget = isHovered ? HOVER_OPACITY : targetOpacity;
 
   // Denser fill so the volume reads as a continuous haze, not sparse specks.
-  const pointCount = Math.max(140, Math.floor(cluster.radius * 6));
-
-  const positions = useMemo(
-    () => generateNebulaPoints(cluster.radius, pointCount),
-    [cluster.radius, pointCount],
+  const pointCount = Math.min(
+    MAX_POINTS,
+    Math.max(140, Math.floor(cluster.radius * 6)),
   );
+
+  // The radius changes on every layout tick, and three cannot resize a buffer
+  // once it is on the GPU. So the buffer stays fixed, and only the scale and the
+  // draw range follow the radius. The points are independent samples, so the
+  // first `pointCount` of them still fill the sphere evenly.
+  const positions = useMemo(() => generateNebulaPoints(MAX_POINTS), []);
 
   useFrame((_, delta) => {
     if (materialRef.current) {
@@ -70,11 +78,12 @@ function ClusterBoundary({
   return (
     <points
       position={[cluster.centroid.x, cluster.centroid.y, cluster.centroid.z]}
+      scale={cluster.radius}
     >
-      <bufferGeometry>
+      <bufferGeometry drawRange-count={pointCount}>
         <bufferAttribute
           attach="attributes-position"
-          count={pointCount}
+          count={MAX_POINTS}
           array={positions}
           itemSize={3}
         />
