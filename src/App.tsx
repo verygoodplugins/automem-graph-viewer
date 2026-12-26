@@ -1156,15 +1156,38 @@ export default function App() {
   const recallFlashIds = searchActive || pathActive ? null : drawnIds
   const recallFocusKey = selectedNode?.id ?? openRecall
 
+  // Goes up each time an activity row brings a memory up, also one that is
+  // selected already: what a selection plays then plays again.
+  const [selectionReplay, setSelectionReplay] = useState(0)
   const handleActivitySelect = useCallback(
-    (id: string) => {
+    (id: string | null) => {
+      if (id === null) {
+        setSelectedNode(null)
+        return
+      }
       // Gentle re-target, like a direct click. The search-result "fly in and
       // frame" is far too close for a memory that only just landed.
       const node = nodesRef.current.find((n) => n.id === id)
-      if (node) handleNodeSelect(node)
+      if (!node) return
+      handleNodeSelect(node)
+      // While a path is being picked the click was its far end, not a selection.
+      if (pathfinding.isSelectingTarget) return
+      // Unlike a click in the graph, which looks inside an open recall: only one
+      // row can be pressed, so the recall's row lets go.
+      closeRecall()
+      setSelectionReplay((n) => n + 1)
     },
-    [handleNodeSelect],
+    [handleNodeSelect, pathfinding.isSelectingTarget, closeRecall],
   )
+  // The selection effect does not run for a memory that is selected already, so
+  // reopen the inspector (it can be dragged shut) and return the camera here. On
+  // a new selection both have just been done, and doing them again changes nothing.
+  useEffect(() => {
+    const id = lastNavigatedIdRef.current
+    if (selectionReplay === 0 || !id) return
+    if (inspectorPanelRef.current?.isCollapsed()) inspectorPanelRef.current.resize(inspectorSizeRef.current)
+    navigateForBookmarksRef.current?.(id)
+  }, [selectionReplay])
 
   // prefers-reduced-motion: no travelling dots, no swell. Activity still shows
   // as a soft fade on the memory itself.
@@ -1715,6 +1738,7 @@ export default function App() {
                   minImportance={filters.importanceRange[0]}
                   types={filters.types}
                   selectableIds={tickerSelectableIds}
+                  selectedId={selectedId}
                   onSelectNode={handleActivitySelect}
                   drawnIds={drawnIds}
                   recallFlashIds={recallFlashIds}

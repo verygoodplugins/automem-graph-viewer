@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import type { StreamStatus } from '@/api/stream'
 import { TYPE_COLORS } from '@/lib/palette'
+import { recallTooltip } from '@/lib/recallDetails'
 import { recallInView, type ActivityItem, type ActivityKind, type RecallRef } from '@/lib/streamEvents'
 import type { MemoryType } from '@/lib/types'
 
@@ -29,12 +30,15 @@ import type { MemoryType } from '@/lib/types'
  *    eye is opened. This viewer ends up on shared screens and in recordings.
  *    The same eye names a live recall's results on the graph (RecallTitles),
  *    since those come up unasked. Other node labels and the inspector show
- *    memory text exactly as they always have.
+ *    memory text exactly as they always have. The choice is remembered for this
+ *    server until it is switched off or you sign out (LiveActivityPanel).
  *  - IT CAN BE PAUSED. Anything that moves on its own gets a pause control;
  *    while paused the scene holds still too, and events are replayed on resume.
  *
  * A recall row says how many of its results are in view and opens as a whole
- * (see useOpenRecall). Any other row selects the memory it names.
+ * (see useOpenRecall). Any other row selects the memory it names. Both are
+ * toggles, and at most one row is pressed. Hovering a recall lists what it asked
+ * for, under the same masking rule.
  *
  * Kind is carried by a monochrome icon plus a word. Colour stays reserved for
  * memory type, the same as everywhere else in the app.
@@ -105,6 +109,13 @@ function ageOf(receivedAt: number, now: number): string {
   return `${Math.floor(seconds / 3600)}h`
 }
 
+/** A row that selects a memory, and which one it selected. */
+export interface PressedRow {
+  /** `ActivityItem.key` */
+  key: number
+  id: string
+}
+
 interface ActivityTickerProps {
   status: StreamStatus
   items: ActivityItem[]
@@ -123,7 +134,9 @@ interface ActivityTickerProps {
   onToggleCollapsed: () => void
   /** Memories currently in view; rows naming one of them are clickable. */
   nodeIds: ReadonlySet<string>
-  onSelectNode: (id: string) => void
+  /** The row whose memory is selected. */
+  pressed: PressedRow | null
+  onToggleMemory: (row: PressedRow) => void
   /** Memories drawn and not dimmed by a filter; a recall row counts its results in here. */
   drawnIds: ReadonlySet<string>
   /** The recall that is open on the graph. Its row is pressed. */
@@ -144,7 +157,8 @@ export function ActivityTicker({
   collapsed,
   onToggleCollapsed,
   nodeIds,
-  onSelectNode,
+  pressed,
+  onToggleMemory,
   drawnIds,
   openRecall,
   onToggleRecall,
@@ -163,7 +177,7 @@ export function ActivityTicker({
   const help = STATUS_HELP[status]
   const iconButton =
     'inline-flex items-center justify-center h-6 w-6 rounded hover:text-ink hover:bg-white/10 transition-colors'
-  const pressed = (on: boolean) => `${iconButton} ${on ? 'text-ink bg-white/10' : 'text-ink-3'}`
+  const iconClass = (on: boolean) => `${iconButton} ${on ? 'text-ink bg-white/10' : 'text-ink-3'}`
 
   return (
     <section
@@ -194,13 +208,13 @@ export function ActivityTicker({
           onClick={onToggleShowText}
           className={
             showText
-              ? pressed(true)
+              ? iconClass(true)
               : 'inline-flex items-center gap-1 h-6 px-1.5 rounded text-xs whitespace-nowrap text-ink-2 hover:text-ink hover:bg-white/10 transition-colors'
           }
           title={
             showText
               ? 'Hide memory text and search queries'
-              : 'Show memory text and search queries'
+              : 'Show memory text and search queries. Stays on for this server until you hide it or sign out.'
           }
           aria-label="Show memory text and search queries"
           aria-pressed={showText}
@@ -212,7 +226,7 @@ export function ActivityTicker({
         <button
           type="button"
           onClick={onTogglePaused}
-          className={pressed(paused)}
+          className={iconClass(paused)}
           title={paused ? 'Resume live activity' : 'Pause live activity'}
           aria-label="Pause live activity"
           aria-pressed={paused}
@@ -222,7 +236,7 @@ export function ActivityTicker({
         <button
           type="button"
           onClick={onToggleCollapsed}
-          className={pressed(false)}
+          className={iconClass(false)}
           title={collapsed ? 'Show activity' : 'Hide activity'}
           aria-label="Activity list"
           aria-expanded={!collapsed}
@@ -263,8 +277,9 @@ export function ActivityTicker({
                     now={now}
                     showText={showText}
                     titleOf={titleOf}
-                    targetId={item.nodeIds.find((id) => nodeIds.has(id))}
-                    onSelectNode={onSelectNode}
+                    inViewIds={item.nodeIds.filter((id) => nodeIds.has(id))}
+                    pressedId={pressed?.key === item.key ? pressed.id : undefined}
+                    onToggleMemory={onToggleMemory}
                     recallFact={item.recall && recallFact(item.recall, drawnIds)}
                     recallOpen={!!item.recall && item.recall === openRecall}
                     onToggleRecall={onToggleRecall}
@@ -284,13 +299,24 @@ function recallFact(recall: RecallRef, drawnIds: ReadonlySet<string>): string {
   return recallInView(recall, recall.ids.filter((id) => drawnIds.has(id)).length)
 }
 
+/** What a click on a row that names memories does. Says so when it had to pick one. */
+function memoryHint(kind: ActivityKind, inViewIds: readonly string[], isPressed: boolean): string {
+  if (isPressed) return 'Close this memory'
+  const inView = new Set(inViewIds).size
+  if (inView < 2) return 'Show this memory'
+  return kind === 'associate'
+    ? 'Show the first of these two memories. Both are in view.'
+    : `Show the first of these memories. ${inView} are in view.`
+}
+
 function TickerRow({
   item,
   now,
   showText,
   titleOf,
-  targetId,
-  onSelectNode,
+  inViewIds,
+  pressedId,
+  onToggleMemory,
   recallFact,
   recallOpen,
   onToggleRecall,
@@ -299,8 +325,15 @@ function TickerRow({
   now: number
   showText: boolean
   titleOf: (id: string) => string | undefined
-  targetId: string | undefined
-  onSelectNode: (id: string) => void
+  /** The memories the row names that are in view, in the event's order. */
+  inViewIds: readonly string[]
+  /**
+   * The memory this row selected, while it is pressed. Kept from the click: a
+   * link's other end can come into view later, and a second click must still
+   * close the first.
+   */
+  pressedId: string | undefined
+  onToggleMemory: (row: PressedRow) => void
   recallFact: string | undefined
   recallOpen: boolean
   onToggleRecall: (recall: RecallRef) => void
@@ -377,30 +410,44 @@ function TickerRow({
     </>
   )
 
+  // A pressed row stays a button when a filter hides its memory, or it could
+  // not be released.
+  const memoryId = pressedId ?? inViewIds[0]
+  const action = recall
+    ? {
+        on: recallOpen,
+        hint: recallOpen ? 'Close this recall' : 'Show the memories this recall returned',
+        toggle: () => onToggleRecall(recall),
+      }
+    : memoryId !== undefined
+      ? {
+          on: pressedId !== undefined,
+          hint: memoryHint(item.kind, inViewIds, pressedId !== undefined),
+          toggle: () => onToggleMemory({ key: item.key, id: memoryId }),
+        }
+      : null
+  const title =
+    [item.details && recallTooltip(item.details, showText), action?.hint]
+      .filter(Boolean)
+      .join('\n\n') || undefined
+
   const rowClass = 'flex items-start gap-2 w-full px-3 py-1.5 text-left'
   return (
     <li>
-      {recall ? (
+      {action ? (
         <button
           type="button"
-          onClick={() => onToggleRecall(recall)}
-          className={`${rowClass} transition-colors ${recallOpen ? 'bg-white/10' : 'hover:bg-white/5'}`}
-          title={recallOpen ? 'Close this recall' : 'Show the memories this recall returned'}
-          aria-pressed={recallOpen}
-        >
-          {body}
-        </button>
-      ) : targetId ? (
-        <button
-          type="button"
-          onClick={() => onSelectNode(targetId)}
-          className={`${rowClass} hover:bg-white/5 transition-colors`}
-          title="Show this memory"
+          onClick={action.toggle}
+          className={`${rowClass} transition-colors ${action.on ? 'bg-white/10' : 'hover:bg-white/5'}`}
+          title={title}
+          aria-pressed={action.on}
         >
           {body}
         </button>
       ) : (
-        <div className={rowClass}>{body}</div>
+        <div className={rowClass} title={title}>
+          {body}
+        </div>
       )}
     </li>
   )
