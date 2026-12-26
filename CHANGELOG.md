@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog, and this project uses
 [Conventional Commits](https://www.conventionalcommits.org/) with Release Please.
 
+## [0.7.0](https://github.com/verygoodplugins/automem-graph-viewer/compare/automem-graph-viewer-v0.6.0...automem-graph-viewer-v0.7.0) (2026-12-26)
+
+
+### Features
+
+* **viewer:** expand without the bounce, size by links, and a slower, more organic pace ([#55](https://github.com/verygoodplugins/automem-graph-viewer/issues/55)) ([17f32c4](https://github.com/verygoodplugins/automem-graph-viewer/commit/17f32c4cb27314f7873195ae2b37f009641e0a14))
+* **viewer:** let people choose how many memories to show ([#56](https://github.com/verygoodplugins/automem-graph-viewer/issues/56)) ([ebf0bf3](https://github.com/verygoodplugins/automem-graph-viewer/commit/ebf0bf3db22d8ee2f91bb3025e27355118f85468))
+* **viewer:** light up and name the memories a live recall returned ([#52](https://github.com/verygoodplugins/automem-graph-viewer/issues/52)) ([5315d98](https://github.com/verygoodplugins/automem-graph-viewer/commit/5315d98c76297704c94c4da0a2253cde243d605c))
+
+
+### Bug Fixes
+
+* **viewer:** draw every cluster's haze while the layout moves ([#53](https://github.com/verygoodplugins/automem-graph-viewer/issues/53)) ([733c254](https://github.com/verygoodplugins/automem-graph-viewer/commit/733c2547144a82d2a56973922eacaaface4c13ef))
+
 ## [0.6.0](https://github.com/verygoodplugins/automem-graph-viewer/compare/automem-graph-viewer-v0.5.0...automem-graph-viewer-v0.6.0) (2026-12-25)
 
 
