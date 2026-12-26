@@ -70,6 +70,54 @@ export function edgeControlPoint(
   out[2] = mz + (pz / plen) * bow
 }
 
+/** Straight pieces one curved link is drawn with. */
+export const EDGE_SEGMENTS = 6
+
+/**
+ * Write an edge's curve as EDGE_SEGMENTS line pieces (two points each) into `out`
+ * from `offset`, only the stretch between `from` and `to` (0..1, source to
+ * target). The pieces are always cut from the same whole curve, so a link drawn
+ * part of the way lies exactly on the one drawn whole. Allocation-free.
+ */
+export function writeEdgeArc(
+  out: Float32Array,
+  offset: number,
+  sx: number,
+  sy: number,
+  sz: number,
+  tx: number,
+  ty: number,
+  tz: number,
+  from = 0,
+  to = 1,
+): void {
+  edgeControlPoint(sx, sy, sz, tx, ty, tz, control)
+  const [cx, cy, cz] = control
+  for (let i = 0; i <= EDGE_SEGMENTS; i++) {
+    const t = i / EDGE_SEGMENTS
+    const u = 1 - t
+    const w0 = u * u
+    const w1 = 2 * u * t
+    const w2 = t * t
+    points[i * 3] = w0 * sx + w1 * cx + w2 * tx
+    points[i * 3 + 1] = w0 * sy + w1 * cy + w2 * ty
+    points[i * 3 + 2] = w0 * sz + w1 * cz + w2 * tz
+  }
+  let w = offset
+  for (let i = 0; i < EDGE_SEGMENTS; i++) {
+    // Outside the stretch a piece has no length, which draws nothing.
+    const a = Math.min(Math.max(from * EDGE_SEGMENTS - i, 0), 1)
+    const b = Math.min(Math.max(to * EDGE_SEGMENTS - i, 0), 1)
+    for (let k = 0; k < 6; k++) {
+      const p = points[i * 3 + (k % 3)]
+      out[w++] = p + (points[i * 3 + 3 + (k % 3)] - p) * (k < 3 ? a : b)
+    }
+  }
+}
+
+const control = new Float32Array(3)
+const points = new Float32Array((EDGE_SEGMENTS + 1) * 3)
+
 /**
  * Key for "is there a drawn edge between these two nodes" lookups. Directed:
  * a caller that does not care about direction checks both orders.

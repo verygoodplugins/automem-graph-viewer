@@ -101,16 +101,16 @@ hop), and a hop that reaches more than 150 memories flashes them dimmer.
 | Channel | Means |
 |---|---|
 | Colour | Memory type |
-| Size | Importance relative to the loaded overview, `t` in 0..1 (see below): the node's radius times `0.7 + 0.6 * t`. |
-| Resting brightness | The same `t`, on a squared curve: `0.6 + 1.3 * t^2`. Everyday memories sit below the bloom threshold, important ones clear it. |
+| Size | How many other loaded memories it links to, `PRECEDED_BY` left out (`lib/connectionScale.ts`). |
+| Resting brightness and halo | Importance relative to the loaded overview, `t` in 0..1 (see below): `0.5 * 3.8^(t^0.8)` for the light, `t^2` for the halo. |
 | Flash (white-hot, small swell) | Active right now |
 | Bright pulse (a travelling dot) | Direction of travel along a link |
 | Dimmed | Outside the current search, filter or selection |
 
 **Importance is relative to what is loaded.** The first run against a real
 store showed why the raw value cannot be used: the overview is the top slice
-by importance, and 2,000 memories out of 14,848 all sat between 0.90 and 1.00
-(1,419 of them at exactly 0.90). On the raw value every node was the same size
+by importance, so everything in it sat close to the top of the scale and most of
+it at one and the same value. On the raw value every node was the same size
 (radius 1.85 to 2.0) and the same brightness (1.65 to 1.9). So the scale is the
 overview's own range (`lib/importanceScale.ts`): its lowest importance maps to
 0, its highest to 1, linearly. The reducer records the range at `reset`
@@ -127,6 +127,13 @@ firing when it is stored. Hover, selection, path and arrival highlights are
 interaction states. They never make a node darker than its resting brightness,
 and stacked highlights are capped (`MAX_NODE_GLOW = 6`) so an important,
 selected, firing node does not blow out the bloom.
+
+**Changed 2026-12-26.** Size used to be importance too, at `0.7 + 0.6 * t`. On
+a real store that said the same thing twice and said it weakly: most of what is
+loaded shares one importance. Links vary far more, so size now shows those. The
+halo used to be left to the bloom pass, which starts at a level of luminance: at
+full importance an amber glowed and a blue, violet, indigo or pink did not. It is
+now drawn in the memory's own colour (`lib/nodeHalos.ts`).
 
 The legend is the written form of this table. If `GraphCanvas` spends brightness
 on anything else, the legend is wrong. Change them together. A dot moves along a
@@ -285,8 +292,9 @@ Fibonacci index put every late arrival at the same pole).
    was opt-in. On by default is the point of the feature. The stream is read
    only and the toggle is one click.
 2. **Memory text is masked by default** (grey bar), with an eye toggle. The
-   reveal lasts for the session and is never persisted: a screen share next
-   week must not open with last week's reveal still on.
+   reveal lasted for the session at first. It is now remembered for the server
+   it was switched on for, until it is switched off or the user signs out: the
+   list is meant to be left open and read. Another store always starts masked.
 3. **The recency shimmer was removed**, not kept alongside. Two meanings for one
    channel is the thing being fixed.
 4. **Ambient edge particles were left alone** in this change. They ignored the
@@ -351,7 +359,7 @@ fire kept fading, then finishing and lighting its target after resume.
 Not verified:
 
 - **The production stream, by me.** Testing there needs the real token. Jack
-  ran it through the dev proxy against a 14,848-memory store: recalls listed in
+  ran it through the dev proxy against a large real store: recalls listed in
   the ticker as they happened and 5 new memories were drawn (2,000 to 2,005 in
   view). Reconnects, pause and the caps were not exercised there.
 - **Frame rate under load.** The test browser pane was backgrounded (1 fps

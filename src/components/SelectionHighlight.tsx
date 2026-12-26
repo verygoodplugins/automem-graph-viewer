@@ -3,12 +3,15 @@ import { useFrame } from '@react-three/fiber'
 import { Billboard, Text } from '@react-three/drei'
 import * as THREE from 'three'
 import type { SimulationNode, GraphNode } from '../lib/types'
+import { activity } from '../lib/activity'
 import { PRE_SELECT } from '../lib/palette'
 import {
-  importanceSizeFactor,
-  relativeImportance,
-  type ImportanceRange,
-} from '../lib/importanceScale'
+  LABEL_ORDER,
+  SELECTION_RING,
+  overlayTextMaterial,
+  toScreen,
+  type LabelText,
+} from '../lib/overlayLabels'
 
 /**
  * Expansion frontier cue: a slowly-rotating dashed ring + "+N more" count
@@ -33,6 +36,14 @@ interface ExpansionFrontierRingProps {
 const FRONTIER_DASHES = 14
 const FRONTIER_DASH_FRACTION = 0.62 // portion of each slice that is dash (vs gap)
 
+/** Height of "+N more" in world units, and the pixels it is kept between (see NodeLabels). */
+const COUNT_SIZE = 1.8
+const COUNT_MIN_PX = 11
+const COUNT_MAX_PX = 18
+
+const DASH_OPACITY = 0.5
+const COUNT_OPACITY = 0.9
+
 export function ExpansionFrontierRing({
   node,
   count,
@@ -42,6 +53,10 @@ export function ExpansionFrontierRing({
 }: ExpansionFrontierRingProps) {
   const groupRef = useRef<THREE.Group>(null)
   const ringRef = useRef<THREE.Group>(null)
+  const countRef = useRef<THREE.Group>(null)
+  const textRef = useRef<LabelText>(null)
+  const at = useMemo(() => new THREE.Vector3(), [])
+  const [textMaterial] = useState(() => overlayTextMaterial.clone())
 
   // One shared unit arc geometry + material for all dashes; each dash is a
   // rotated instance of the same arc. Scaled to `radius` on the parent group.
@@ -54,7 +69,7 @@ export function ExpansionFrontierRing({
       new THREE.MeshBasicMaterial({
         color: '#e8ecf4',
         transparent: true,
-        opacity: 0.5,
+        opacity: DASH_OPACITY,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
@@ -63,6 +78,13 @@ export function ExpansionFrontierRing({
 
   useFrame((state) => {
     if (!node) return
+    // Steps back with its memory while a live event plays.
+    const light = 1 - 0.8 * activity.recede(performance.now(), node.id)
+    dashMaterial.opacity = DASH_OPACITY * light
+    if (textRef.current) {
+      textRef.current.fillOpacity = COUNT_OPACITY * light
+      textRef.current.outlineOpacity = light
+    }
     if (groupRef.current && animatedPositions && nodeIdToIdx) {
       const idx = nodeIdToIdx.get(node.id)
       if (idx !== undefined) {
@@ -76,6 +98,15 @@ export function ExpansionFrontierRing({
     // Slow rotation keeps the dashes alive without demanding attention.
     if (ringRef.current) {
       ringRef.current.rotation.z = state.clock.elapsedTime * 0.35
+    }
+    if (groupRef.current && countRef.current) {
+      state.camera.updateWorldMatrix(true, false)
+      const px = COUNT_SIZE * toScreen(groupRef.current.getWorldPosition(at), state.camera, state.size)
+      if (px > 0) {
+        countRef.current.scale.setScalar(
+          THREE.MathUtils.clamp(px, COUNT_MIN_PX, COUNT_MAX_PX) / px,
+        )
+      }
     }
   })
 
@@ -94,18 +125,23 @@ export function ExpansionFrontierRing({
             />
           ))}
         </group>
-        <Text
-          position={[0, -(radius + 1.6), 0]}
-          fontSize={1.8}
-          color="#e8ecf4"
-          fillOpacity={0.75}
-          anchorX="center"
-          anchorY="top"
-          outlineWidth={0.08}
-          outlineColor="#000000"
-        >
-          {`+${count} more`}
-        </Text>
+        <group ref={countRef} position={[0, -radius, 0]}>
+          <Text
+            ref={textRef}
+            position={[0, -COUNT_SIZE * 0.4, 0]}
+            fontSize={COUNT_SIZE}
+            color="#e8ecf4"
+            fillOpacity={COUNT_OPACITY}
+            anchorX="center"
+            anchorY="top"
+            outlineWidth={COUNT_SIZE * 0.1}
+            outlineColor="#000000"
+            renderOrder={LABEL_ORDER.more}
+            material={textMaterial}
+          >
+            {`+${count} more`}
+          </Text>
+        </group>
       </Billboard>
     </group>
   )
@@ -119,15 +155,15 @@ interface PinchPreSelectHighlightProps {
   node: SimulationNode | null
   pinchStrength: number // 0-1: how close to pinching
   color?: string
-  /** The importance range node size is drawn on, so the ring fits the node. */
-  importanceScale?: ImportanceRange | null
+  /** Drawn radius of a memory, so the ring fits it (also the one it is fading from). */
+  radiusOf: (node: SimulationNode) => number
 }
 
 export function PinchPreSelectHighlight({
   node,
   pinchStrength,
   color,
-  importanceScale,
+  radiusOf,
 }: PinchPreSelectHighlightProps) {
   const ringRef = useRef<THREE.Mesh>(null)
   const innerRingRef = useRef<THREE.Mesh>(null)
@@ -179,10 +215,7 @@ export function PinchPreSelectHighlight({
   if (!displayNode || fadeRef.current < 0.01) return null
 
   const nodeColor = color || PRE_SELECT
-  // The node as drawn: its radius on the importance scale (lib/importanceScale).
-  const nodeRadius =
-    (displayNode.radius || 3) *
-    importanceSizeFactor(relativeImportance(displayNode.importance, importanceScale))
+  const nodeRadius = radiusOf(displayNode)
 
   // Ring sizes
   const innerRadius = nodeRadius * 1.3
@@ -220,8 +253,8 @@ export function PinchPreSelectHighlight({
 interface SelectionHighlightProps {
   node: SimulationNode | null
   color?: string
-  innerRadius?: number
-  outerRadius?: number
+  /** Drawn radius of the node (caller scales). */
+  radius: number
   animatedPositions?: React.MutableRefObject<Float32Array>
   nodeIdToIdx?: Map<string, number>
 }
@@ -233,14 +266,15 @@ interface SelectionHighlightProps {
 export function SelectionHighlight({
   node,
   color,
-  innerRadius = 1.2,
-  outerRadius = 1.8,
+  radius,
   animatedPositions,
   nodeIdToIdx,
 }: SelectionHighlightProps) {
   const ringRef = useRef<THREE.Mesh>(null)
   const glowRef = useRef<THREE.Mesh>(null)
   const groupRef = useRef<THREE.Group>(null)
+  const innerRadius = radius * SELECTION_RING.inner
+  const outerRadius = radius * SELECTION_RING.outer
 
   // Ring geometry
   const ringGeometry = useMemo(() => {

@@ -2,6 +2,11 @@ import { useReducer, useEffect, useCallback } from 'react'
 import type { GraphNode, GraphEdge, GraphSnapshot } from '@/lib/types'
 import { normalizeNode, type RawNode } from '@/lib/normalizeNode'
 import { importanceRangeOf, type ImportanceRange } from '@/lib/importanceScale'
+import {
+  connectionReferenceOf,
+  countConnections,
+  type ConnectionReference,
+} from '@/lib/connectionScale'
 
 /**
  * The live, growing in-memory graph that sits on top of the immutable snapshot.
@@ -12,9 +17,10 @@ import { importanceRangeOf, type ImportanceRange } from '@/lib/importanceScale'
  * exploration rather than loading the entire 10k–50k corpus at once.
  *
  * Invariants:
- *  - **Append-only.** Existing node indices never move or reorder.
- *    `usePositionInterpolation` keys its Float32 buffers by array index and SNAPS
- *    (not lerps) when the count changes, so any reorder would teleport nodes.
+ *  - **Append-only.** Existing node indices never move or reorder, and the node
+ *    objects of memories that stay are passed through, never copied.
+ *    `useForceLayout` tells an append from a new overview by object identity: a
+ *    copy would lay the whole graph out again.
  *  - **Dedupe by id** for both nodes and edges.
  *  - **reset on snapshot identity change.** A new overview size / filter produces a
  *    new query object → reset. This collapses expansions back to the overview
@@ -64,11 +70,17 @@ interface ExpandableGraphState {
   source: GraphSnapshot | null
   /**
    * Importance range of the overview this state was reset from: the scale
-   * size and glow are drawn on (see lib/importanceScale.ts). Set by `reset`
+   * resting light is drawn on (see lib/importanceScale.ts). Set by `reset`
    * only, so expansions and live arrivals never rescale the scene, and kept
    * through `detach` so the scene does not flicker while an overview loads.
    */
   overviewImportance: ImportanceRange | null
+  /**
+   * How connected that overview was: what sizes are measured against (see
+   * lib/connectionScale.ts). Set by `reset` only, for the same reason. A memory
+   * that gains links grows on this scale, and only that memory.
+   */
+  overviewConnections: ConnectionReference | null
 }
 
 type ExpandableGraphAction =
@@ -109,6 +121,7 @@ const INITIAL_STATE: ExpandableGraphState = {
   edgeIds: new Set(),
   source: null,
   overviewImportance: null,
+  overviewConnections: null,
 }
 
 function reducer(
@@ -150,6 +163,7 @@ function reducer(
         edgeIds,
         source: action.source,
         overviewImportance: importanceRangeOf(nodes),
+        overviewConnections: connectionReferenceOf(countConnections(nodes, edges)),
       }
     }
 
@@ -206,6 +220,7 @@ function reducer(
         edgeIds,
         source: state.source,
         overviewImportance: state.overviewImportance,
+        overviewConnections: state.overviewConnections,
       }
     }
 
@@ -261,6 +276,7 @@ function reducer(
         edgeIds,
         source: state.source,
         overviewImportance: state.overviewImportance,
+        overviewConnections: state.overviewConnections,
       }
     }
 
@@ -270,8 +286,7 @@ function reducer(
       const dropNodes = new Set(last.nodeIds)
       const dropEdges = new Set(last.edgeIds)
       // The dropped nodes are the array tail (just appended), so this filter
-      // removes a suffix — earlier indices are untouched and the interpolation
-      // buffers simply snap to the shorter array.
+      // removes a suffix — earlier indices are untouched and nothing moves.
       const nodes = dropNodes.size ? state.nodes.filter((n) => !dropNodes.has(n.id)) : state.nodes
       // Also drop any edge that touches a removed node: a live `append` may
       // have linked one of them since, and that edge is not in `last.edgeIds`.
@@ -296,6 +311,7 @@ function reducer(
         edgeIds,
         source: state.source,
         overviewImportance: state.overviewImportance,
+        overviewConnections: state.overviewConnections,
       }
     }
 
@@ -334,8 +350,10 @@ export interface ExpandableGraph {
    * comes back unchanged still has to wait for its reset.
    */
   source: GraphSnapshot | null
-  /** Importance range of the loaded overview (the scale size and glow use). */
+  /** Importance range of the loaded overview (the scale resting light uses). */
   overviewImportance: ImportanceRange | null
+  /** How connected the loaded overview was (what sizes are measured against). */
+  overviewConnections: ConnectionReference | null
   expand: (payload: ExpandPayload) => void
   /** Merge live arrivals from the activity stream (never undoable). */
   append: (payload: AppendPayload) => void
@@ -414,6 +432,7 @@ export function useExpandableGraph(
     lastExpansion: state.lastExpansion,
     source: state.source,
     overviewImportance: state.overviewImportance,
+    overviewConnections: state.overviewConnections,
     expand,
     append,
     undoLastExpansion,

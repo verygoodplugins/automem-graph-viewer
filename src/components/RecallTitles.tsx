@@ -6,7 +6,7 @@ import { activity } from "@/lib/activity";
 import { memoryTitle } from "@/lib/memoryTitle";
 import type { SimulationNode } from "@/lib/types";
 
-/** Text height on screen, at any zoom: a recall is read from the overview. */
+/** Text height on screen, at any zoom: a live event is read from the overview. */
 const TITLE_PX = 13;
 const GAP_PX = 7;
 /** Of the text height. */
@@ -39,7 +39,7 @@ const overlaps = (a: Box, b: Box) =>
 
 interface RecallTitlesProps {
   nodes: SimulationNode[];
-  /** The memories of an opened recall, titled for as long as it is open. */
+  /** The memories of an opened recall, titled for as long as it is open (and text is shown). */
   pinnedIds: ReadonlySet<string> | null;
   /** These carry a full label already. */
   labelledIds: readonly (string | undefined)[];
@@ -51,12 +51,13 @@ interface RecallTitlesProps {
 }
 
 /**
- * Names the memories a live recall lights, as each one lights. Private text that
+ * Names the memories a live event lights (a recall's results, a new memory, the
+ * two ends of a link), as each one lights. Private text that
  * nobody asked for, so only while the ticker's text is revealed
  * (`activity.titles`).
  *
  * Read from the bus once per frame, like the light itself: only this component
- * renders for a recall. Titles are placed in the order the results came back,
+ * renders for an event. Titles are placed in the order the event names them,
  * and one with no free spot beside its memory is left out, not stacked on
  * another.
  */
@@ -93,10 +94,10 @@ export function RecallTitles({
     // not from when React has taken the titles away.
     titles.current.forEach((title) => (title.group.visible = false));
     const next = new Set<string>();
-    if (activity.titles) {
-      if (pinnedIds) pinnedIds.forEach((id) => next.add(id));
-      else for (const b of activity.backdrops) b.litAt.forEach((_, id) => next.add(id));
-    }
+    const titled = activity.backdrops.filter((b) => activity.isTitled(b));
+    const pinned = activity.titles ? pinnedIds : null;
+    pinned?.forEach((id) => next.add(id));
+    for (const b of titled) b.litAt.forEach((_, id) => next.add(id));
     const was = mounted.current;
     if (next.size !== was.length || was.some((id) => !next.has(id))) {
       mounted.current = Array.from(next);
@@ -115,21 +116,23 @@ export function RecallTitles({
 
     const placed: { id: string; title: Title; level: number; x: number; y: number; r: number }[] = [];
     const taken: Box[] = [];
-    // The recall that is playing names its results first, in its own order.
-    const order = new Set<string>(pinnedIds ?? []);
-    if (!pinnedIds) {
-      for (let i = activity.backdrops.length - 1; i >= 0; i--) {
-        const b = activity.backdrops[i];
-        b.litAt.forEach((_, id) => {
-          if (activity.litIn(b, id, now) > 0.01) order.add(id);
-        });
-      }
+    // What is playing names its memories first, in its own order. Those of an
+    // opened recall come after, and step back with their memories meanwhile.
+    const order = new Map<string, number>();
+    for (let i = titled.length - 1; i >= 0; i--) {
+      titled[i].litAt.forEach((_, id) => {
+        const lit = activity.litIn(titled[i], id, now);
+        if (lit > 0.01) order.set(id, Math.max(lit, order.get(id) ?? 0));
+      });
     }
-    for (const id of order) {
+    pinned?.forEach((id) => {
+      const level = 1 - activity.recede(now, id);
+      if (level > Math.max(0.01, order.get(id) ?? 0)) order.set(id, level);
+    });
+    for (const [id, level] of order) {
       const title = titles.current.get(id);
       const idx = nodeIdToIdx.get(id);
       if (!title || idx === undefined || labelledIds.includes(id) || !isShown(id)) continue;
-      const level = pinnedIds ? 1 : activity.litLevel(id, now);
       const node = nodes[idx];
       const ap = animatedPositions.current;
       if (!node || idx * 3 + 2 >= ap.length) continue;

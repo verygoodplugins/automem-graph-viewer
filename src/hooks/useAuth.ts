@@ -3,6 +3,11 @@ import { isAuthenticated as checkAuth } from '../api/client'
 
 const TOKEN_KEY = 'automem_token'
 const SERVER_KEY = 'automem_server'
+/**
+ * The server whose memory text the activity list may show (LiveActivityPanel).
+ * Cleared with the credentials: whoever signs in next starts with it hidden.
+ */
+export const SHOW_TEXT_KEY = 'automem_live_show_text_for'
 
 export function useAuth() {
   const [token, setTokenState] = useState<string | null>(() => {
@@ -25,6 +30,7 @@ export function useAuth() {
   const clearAuth = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(SERVER_KEY)
+    localStorage.removeItem(SHOW_TEXT_KEY)
     setTokenState(null)
     setServerUrlState(null)
   }, [])

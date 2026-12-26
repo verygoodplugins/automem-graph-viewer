@@ -19,6 +19,8 @@ import type {
   ForceConfig,
 } from '../lib/types'
 import { DEFAULT_FORCE_CONFIG } from '../lib/types'
+import { drawnRadius, type ConnectionScale } from '../lib/connectionScale'
+import { collideRadius, linkRestLength, placeNewcomers } from '../lib/placeNewcomers'
 
 // Maps the 0–1 cluster-strength config knob to a real d3 force strength. Tuned
 // empirically (headless physics probe over a 2000-node entity-mode graph): at
@@ -35,6 +37,8 @@ const CLUSTER_CHARGE_DAMP = 0.1
 // fights the off-origin cluster anchors. When clustering is active, anchored
 // nodes get zero radial pull so the cluster force fully owns their position.
 const CLUSTER_RADIAL_DAMP = 0
+// The settling loop stops here, so a simulation at or below this is at rest.
+const SETTLED_ALPHA = 0.01
 
 interface UseForceLayoutOptions {
   nodes: GraphNode[]
@@ -62,6 +66,12 @@ interface UseForceLayoutOptions {
    * strength-slider drag (same mode) mutates the live force in place instead.
    */
   clusterSignature?: string
+  /**
+   * How connected each memory is, which is the size it is drawn at. Memories
+   * keep apart by that size, so a hub gets the room it takes up. A memory that
+   * gains links grows where it is: this never starts a new layout by itself.
+   */
+  connectionScale?: ConnectionScale | null
 }
 
 interface LayoutState {
@@ -72,46 +82,59 @@ interface LayoutState {
 // Module-level cache that survives React Strict Mode and HMR
 // This is outside React's lifecycle so it persists across component recreation
 const layoutCache = {
-  signature: '',
+  /** The memories and links the layout stands for, as they were passed in. */
+  source: [] as GraphNode[],
+  edges: [] as GraphEdge[],
+  /** Force config and cluster mode it was built for (see `layoutSettings`). */
+  settings: '',
+  /** Same ids and order as `source`. */
   nodes: [] as SimulationNode[],
-  simulation: null as ReturnType<typeof forceSimulation> | null,
-  // Single source of truth for the settle alpha decision. computeLayout picks the
-  // starting alpha (0.3 gentle append / 0.7 cluster-mode relocate / 1.0 fresh
-  // overview) and the settle effect reads it, so the discriminator is never
-  // duplicated and can't drift between the two call sites.
-  lastSettleAlpha: 1,
+  // Its alpha is the single source of truth for how far the layout has settled:
+  // computeLayout leaves the starting alpha on it, the settling loop cools it
+  // down, and placing newcomers leaves it at 0. The settle effect and the next
+  // append both read it.
+  simulation: null as LayoutSimulation | null,
   // The cluster MODE the cached layout was built for. A change here means the
   // anchors moved (members must relocate), so we settle from a firmer alpha than
   // a plain node-append even though every node survives.
   clusterSignature: '',
 }
 
-// Helper to create data signature
-// Samples ~20 evenly-spaced nodes rather than just the first and last, so
-// changes in the middle of the list (e.g. after importance filtering) are detected.
-function createDataSignature(nodes: GraphNode[]): string {
-  if (nodes.length === 0) return ''
-  const step = Math.max(1, Math.floor(nodes.length / 20))
-  let sig = String(nodes.length)
-  for (let i = 0; i < nodes.length; i += step) {
-    sig += `-${nodes[i].id.slice(-8)}`
-  }
-  return sig
+type LayoutSimulation = ReturnType<typeof forceSimulation>
+
+// Everything besides the graph itself that the layout depends on. forceConfig
+// goes in by value so parent re-render identity churn doesn't trigger needless
+// recomputes. clusterSignature is the cluster MODE only (NOT the strength): a
+// strength-slider tick mutates the live force in place instead of rebuilding
+// ~2000 nodes per drag frame.
+function layoutSettings(forceConfig: ForceConfig, clusterSignature: string): string {
+  return `${JSON.stringify(forceConfig)}|c:${clusterSignature}`
 }
 
-// Companion to createDataSignature for the edge set. An edges-only expansion
-// (e.g. a new link between two already-loaded nodes) leaves the node signature
-// unchanged, so without this the layout cache would skip the recompute and the
-// new link would never reach the simulation. Samples ~20 evenly-spaced edges by
-// their endpoint pair, mirroring the node sampling above.
-function createEdgeSignature(edges: GraphEdge[]): string {
-  if (edges.length === 0) return '0'
-  const step = Math.max(1, Math.floor(edges.length / 20))
-  let sig = String(edges.length)
-  for (let i = 0; i < edges.length; i += step) {
-    sig += `-${edges[i].source.slice(-6)}:${edges[i].target.slice(-6)}`
-  }
-  return sig
+function sameIds(a: readonly { id: string }[], b: readonly { id: string }[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i].id !== b[i].id) return false
+  return true
+}
+
+/**
+ * True when `nodes` is the graph the cached layout stands for with only its
+ * tail changed: memories appended, or the last expansion undone, or neither
+ * (links only).
+ *
+ * Told by object identity, not by id. The graph reducer hands every memory that
+ * stays through untouched, and makes new objects when it resets onto an
+ * overview. By id alone, undoing an expansion looks just like loading a smaller
+ * overview, and expanding just like loading a larger one, and those do need a
+ * new layout.
+ */
+function onlyTailChanged(nodes: GraphNode[]): boolean {
+  const { source } = layoutCache
+  const shared = Math.min(nodes.length, source.length)
+  if (shared === 0) return false
+  for (let i = 0; i < shared; i++) if (nodes[i] !== source[i]) return false
+  return true
 }
 
 // Small random offset (±half the span) so co-seeded nodes don't stack exactly.
@@ -190,12 +213,126 @@ function seedNewNode(
   }
 }
 
+// The simulation for a set of nodes that already have positions. Not started:
+// its internal d3 timer is stopped, ticking is up to the caller.
+function buildSimulation(
+  simNodes: SimulationNode[],
+  edges: GraphEdge[],
+  forceConfig: ForceConfig,
+  clusterAnchors: Map<string, { x: number; y: number; z: number }> | undefined,
+  clusterForceStrength: number,
+  radiusOf: (id: string) => number,
+): LayoutSimulation {
+  // Create node lookup
+  const nodeById = new Map(simNodes.map((n) => [n.id, n]))
+
+  // Create links (only between nodes present in the snapshot)
+  const links: SimulationLink[] = edges
+    .filter((e) => nodeById.has(e.source) && nodeById.has(e.target))
+    .map((e) => ({
+      source: e.source,
+      target: e.target,
+      strength: e.strength,
+      type: e.type,
+    }))
+
+  // Identify isolated nodes (no edges in the current snapshot) so we can apply
+  // a stronger radial force to keep them visible rather than letting them drift
+  // to the far periphery under pure charge repulsion.
+  const connectedNodeIds = new Set<string>()
+  for (const link of links) {
+    connectedNodeIds.add(link.source as string)
+    connectedNodeIds.add(link.target as string)
+  }
+
+  // Cluster force is live only when anchors were supplied for this mode.
+  const hasAnchor = !!clusterAnchors && clusterAnchors.size > 0
+
+  // Create 3D force simulation
+  const simulation = forceSimulation(simNodes, 3)
+    .force(
+      'link',
+      forceLink(links)
+        .id((d: SimulationNode) => d.id)
+        .distance((d: SimulationLink) => linkRestLength(d.strength, forceConfig.linkDistance))
+        .strength((d: SimulationLink) => d.strength * forceConfig.linkStrength)
+    )
+    .force(
+      'charge',
+      forceManyBody().strength((d: SimulationNode) =>
+        // Anchored nodes get damped charge so the cluster force can pull them
+        // into a tight lobe; everyone else keeps full repulsion.
+        hasAnchor && clusterAnchors!.has(d.id)
+          ? forceConfig.chargeStrength * CLUSTER_CHARGE_DAMP
+          : forceConfig.chargeStrength,
+      ),
+    )
+    .force('center', forceCenter(0, 0, 0).strength(forceConfig.centerStrength))
+    .force(
+      'collision',
+      forceCollide()
+        .radius((d: SimulationNode) => collideRadius(radiusOf(d.id), forceConfig.collisionRadius))
+        .strength(0.7)
+    )
+    .force(
+      'radial',
+      forceRadial(
+        (d: SimulationNode) => 30 + (1 - d.importance) * 70,
+        0,
+        0,
+        0
+      ).strength((d: SimulationNode) => {
+        // An anchored node is governed by the cluster force; the origin-centered
+        // radial pull would fight its off-origin anchor, so damp it hard.
+        if (hasAnchor && clusterAnchors!.has(d.id)) return CLUSTER_RADIAL_DAMP
+        // Isolated nodes (no edges in snapshot) get a much stronger radial pull so
+        // they stay on their importance shell and remain visible in the viewport.
+        // Connected nodes use a gentle 0.3 strength — link forces position them.
+        return connectedNodeIds.has(d.id) ? 0.3 : 0.8
+      })
+    )
+    .alphaDecay(0.02)
+    .velocityDecay(0.3)
+
+  // Cluster force: pull each anchored member toward its deterministic anchor with
+  // a genuine d3 forceX/Y/Z. forceCollide then spreads members into a ball around
+  // the anchor, so cluster modes physically separate into distinct lobes. Strength
+  // is mutated live (without a rebuild) on a strength-slider change — see the
+  // strength effect in the hook below.
+  if (hasAnchor) {
+    const s = clusterForceStrength * CLUSTER_FORCE_SCALE
+    const strengthFor = (d: SimulationNode) => (clusterAnchors!.has(d.id) ? s : 0)
+    simulation
+      .force(
+        'clusterX',
+        forceX((d: SimulationNode) => clusterAnchors!.get(d.id)?.x ?? 0).strength(
+          strengthFor,
+        ),
+      )
+      .force(
+        'clusterY',
+        forceY((d: SimulationNode) => clusterAnchors!.get(d.id)?.y ?? 0).strength(
+          strengthFor,
+        ),
+      )
+      .force(
+        'clusterZ',
+        forceZ((d: SimulationNode) => clusterAnchors!.get(d.id)?.z ?? 0).strength(
+          strengthFor,
+        ),
+      )
+  }
+
+  return simulation.stop()
+}
+
 // Helper to run the force simulation (pure function, no React)
 function computeLayout(
   nodes: GraphNode[],
   edges: GraphEdge[],
   forceConfig: ForceConfig,
   existingNodes: SimulationNode[],
+  radiusOf: (id: string) => number,
   expansionAnchors?: Map<string, string>,
   clusterAnchors?: Map<string, { x: number; y: number; z: number }>,
   clusterForceStrength = 0,
@@ -266,31 +403,6 @@ function computeLayout(
     return seeded
   })
 
-  // Create node lookup
-  const nodeById = new Map(simNodes.map((n) => [n.id, n]))
-
-  // Create links (only between nodes present in the snapshot)
-  const links: SimulationLink[] = edges
-    .filter((e) => nodeById.has(e.source) && nodeById.has(e.target))
-    .map((e) => ({
-      source: e.source,
-      target: e.target,
-      strength: e.strength,
-      type: e.type,
-    }))
-
-  // Identify isolated nodes (no edges in the current snapshot) so we can apply
-  // a stronger radial force to keep them visible rather than letting them drift
-  // to the far periphery under pure charge repulsion.
-  const connectedNodeIds = new Set<string>()
-  for (const link of links) {
-    connectedNodeIds.add(link.source as string)
-    connectedNodeIds.add(link.target as string)
-  }
-
-  // Cluster force is live only when anchors were supplied for this mode.
-  const hasAnchor = !!clusterAnchors && clusterAnchors.size > 0
-
   // Stop existing simulation, remembering how far it had settled: an append
   // that lands mid-settle must not cool the layout down early (see below).
   let priorAlpha = 0
@@ -299,83 +411,14 @@ function computeLayout(
     layoutCache.simulation.stop()
   }
 
-  // Create 3D force simulation
-  const simulation = forceSimulation(simNodes, 3)
-    .force(
-      'link',
-      forceLink(links)
-        .id((d: SimulationNode) => d.id)
-        .distance((d: SimulationLink) => {
-          const baseDistance = forceConfig.linkDistance
-          return baseDistance + (1 - d.strength) * baseDistance
-        })
-        .strength((d: SimulationLink) => d.strength * forceConfig.linkStrength)
-    )
-    .force(
-      'charge',
-      forceManyBody().strength((d: SimulationNode) =>
-        // Anchored nodes get damped charge so the cluster force can pull them
-        // into a tight lobe; everyone else keeps full repulsion.
-        hasAnchor && clusterAnchors!.has(d.id)
-          ? forceConfig.chargeStrength * CLUSTER_CHARGE_DAMP
-          : forceConfig.chargeStrength,
-      ),
-    )
-    .force('center', forceCenter(0, 0, 0).strength(forceConfig.centerStrength))
-    .force(
-      'collision',
-      forceCollide()
-        .radius((d: SimulationNode) => d.radius * forceConfig.collisionRadius)
-        .strength(0.7)
-    )
-    .force(
-      'radial',
-      forceRadial(
-        (d: SimulationNode) => 30 + (1 - d.importance) * 70,
-        0,
-        0,
-        0
-      ).strength((d: SimulationNode) => {
-        // An anchored node is governed by the cluster force; the origin-centered
-        // radial pull would fight its off-origin anchor, so damp it hard.
-        if (hasAnchor && clusterAnchors!.has(d.id)) return CLUSTER_RADIAL_DAMP
-        // Isolated nodes (no edges in snapshot) get a much stronger radial pull so
-        // they stay on their importance shell and remain visible in the viewport.
-        // Connected nodes use a gentle 0.3 strength — link forces position them.
-        return connectedNodeIds.has(d.id) ? 0.3 : 0.8
-      })
-    )
-    .alphaDecay(0.02)
-    .velocityDecay(0.3)
-
-  // Cluster force: pull each anchored member toward its deterministic anchor with
-  // a genuine d3 forceX/Y/Z. forceCollide then spreads members into a ball around
-  // the anchor, so cluster modes physically separate into distinct lobes. Strength
-  // is mutated live (without a rebuild) on a strength-slider change — see the
-  // strength effect in the hook below.
-  if (hasAnchor) {
-    const s = clusterForceStrength * CLUSTER_FORCE_SCALE
-    const strengthFor = (d: SimulationNode) => (clusterAnchors!.has(d.id) ? s : 0)
-    simulation
-      .force(
-        'clusterX',
-        forceX((d: SimulationNode) => clusterAnchors!.get(d.id)?.x ?? 0).strength(
-          strengthFor,
-        ),
-      )
-      .force(
-        'clusterY',
-        forceY((d: SimulationNode) => clusterAnchors!.get(d.id)?.y ?? 0).strength(
-          strengthFor,
-        ),
-      )
-      .force(
-        'clusterZ',
-        forceZ((d: SimulationNode) => clusterAnchors!.get(d.id)?.z ?? 0).strength(
-          strengthFor,
-        ),
-      )
-  }
+  const simulation = buildSimulation(
+    simNodes,
+    edges,
+    forceConfig,
+    clusterAnchors,
+    clusterForceStrength,
+    radiusOf,
+  )
 
   // Store simulation reference in cache for reheat / async settling
   layoutCache.simulation = simulation
@@ -388,6 +431,10 @@ function computeLayout(
   // seeded near their parents, so we skip the warmup to avoid jostling the
   // graph before the gentle settle.
   //
+  // This is the append that lands while the layout is still settling, or along
+  // with a settings change. One that finds it settled moves nothing and never
+  // gets here (see growSettledLayout).
+  //
   // Append = every prior node survived AND the graph didn't more-than-double.
   //  - Expansion (+N neighbors): all prior survive, N < prior  → append (gentle).
   //  - Edges-only expansion (neighbors already present): prior survive, +0 nodes
@@ -395,10 +442,13 @@ function computeLayout(
   //  - Overview resize 500→2000: top-500 ⊂ top-2000 so all survive, but +1500
   //    is not < 500 → fresh (full settle).
   //  - Overview 2000→500 / filter change: many prior vanish → fresh.
+  //  - Undone expansion: some prior vanish too, but only the tail, and the rest
+  //    is as far along as it was → gentle.
   const allPriorSurvived =
     existingNodes.length > 0 && matchedExisting === existingNodes.length
   const grewModestly = simNodes.length - existingNodes.length < existingNodes.length
-  const isAppend = allPriorSurvived && grewModestly
+  const isUndo = nodes.length < existingNodes.length && onlyTailChanged(nodes)
+  const isAppend = (allPriorSurvived && grewModestly) || isUndo
 
   // A cluster-mode flip keeps every node (looks like a gentle append) but moves
   // the anchors, so members must relocate. Detect it and settle from a firmer
@@ -419,14 +469,67 @@ function computeLayout(
   } else {
     settleAlpha = 1.0 // fresh overview / filter change
   }
-  layoutCache.lastSettleAlpha = settleAlpha
 
   const warmupTicks = gentleAppend ? 0 : 8
   simulation.alpha(1)
   for (let i = 0; i < warmupTicks; i++) {
     simulation.tick()
   }
-  simulation.stop()
+  simulation.alpha(settleAlpha)
+
+  return simNodes
+}
+
+/**
+ * Take a change to the graph's tail into a layout that has already settled:
+ * memories appended, an expansion undone, or links that came or went. Whatever
+ * stays keeps its position to the bit, so there is nothing for the camera to
+ * lose and nothing to animate. Only newcomers get a place worked out for them.
+ *
+ * The simulation is still rebuilt around the new graph, at rest, so that the
+ * next thing that does run it (reheat, a slider) has everyone in it.
+ */
+function growSettledLayout(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+  forceConfig: ForceConfig,
+  settled: SimulationNode[],
+  radiusOf: (id: string) => number,
+  expansionAnchors: Map<string, string> | undefined,
+  clusterAnchors: Map<string, { x: number; y: number; z: number }> | undefined,
+  clusterForceStrength: number,
+): SimulationNode[] {
+  let simNodes = settled
+  // With only links changed the same array goes back, so nothing downstream
+  // takes it for a new layout.
+  if (nodes.length !== settled.length) {
+    const newcomers = nodes.slice(settled.length)
+    const spots = placeNewcomers({
+      placed: settled,
+      newcomers,
+      edges,
+      expansionAnchors,
+      clusterAnchors,
+      radiusOf,
+      linkDistance: forceConfig.linkDistance,
+      collisionRadius: forceConfig.collisionRadius,
+    })
+    simNodes = nodes.map((node, i) => {
+      const { x, y, z, vx = 0, vy = 0, vz = 0 }: Partial<SimulationNode> =
+        i < settled.length ? settled[i] : spots[i - settled.length]
+      return { ...node, x, y, z, vx, vy, vz }
+    })
+  }
+
+  layoutCache.simulation?.stop()
+  layoutCache.simulation = buildSimulation(
+    simNodes,
+    edges,
+    forceConfig,
+    clusterAnchors,
+    clusterForceStrength,
+    radiusOf,
+  ).alpha(0)
 
   return simNodes
 }
@@ -439,6 +542,7 @@ export function useForceLayout({
   clusterAnchors,
   clusterForceStrength = 0,
   clusterSignature = '',
+  connectionScale,
 }: UseForceLayoutOptions): LayoutState & { reheat: () => void; layoutTick: number } {
   const [isSimulating, setIsSimulating] = useState(false)
   const [layoutTick, setLayoutTick] = useState(0)
@@ -453,48 +557,70 @@ export function useForceLayout({
   // the memo's dependency array.
   const clusterForceStrengthRef = useRef(clusterForceStrength)
   clusterForceStrengthRef.current = clusterForceStrength
+  // The same goes for sizes: they are new on every append.
+  const connectionScaleRef = useRef(connectionScale)
+  connectionScaleRef.current = connectionScale
 
   // Compute layout synchronously (construction + tiny warmup only), with
   // module-level caching. Immune to React Strict Mode double-invocation.
   const layoutNodes = useMemo(() => {
     if (nodes.length === 0) {
-      layoutCache.signature = ''
+      layoutCache.source = []
+      layoutCache.edges = []
       layoutCache.nodes = []
       return []
     }
 
-    // Key on nodes AND edges AND force config AND cluster MODE: an edges-only
-    // expansion or a force-slider change leaves the node set identical, but each
-    // must rebuild the simulation (new links / new forces). forceConfig is folded
-    // in by value so parent re-render identity churn doesn't trigger needless
-    // recomputes. clusterSignature is the cluster MODE only (NOT the strength) —
-    // a strength-slider tick mutates the live force in place instead of rebuilding
-    // ~2000 nodes per drag frame.
-    const signature =
-      createDataSignature(nodes) +
-      `|e:${createEdgeSignature(edges)}` +
-      `|f:${JSON.stringify(forceConfig)}` +
-      `|c:${clusterSignature}`
-
-    // Check cache - if signature matches, return cached nodes
-    if (signature === layoutCache.signature && layoutCache.nodes.length > 0) {
+    // Key on nodes AND edges AND the settings: an edges-only expansion or a
+    // force-slider change leaves the node set identical, but each must rebuild
+    // the simulation (new links / new forces).
+    const settings = layoutSettings(forceConfig, clusterSignature)
+    const sameSettings = settings === layoutCache.settings
+    if (
+      sameSettings &&
+      sameIds(nodes, layoutCache.nodes) &&
+      sameIds(edges, layoutCache.edges)
+    ) {
+      // The same graph can come back as new objects: the raw snapshot is
+      // followed by the reducer's normalized copy. The next append is told by
+      // comparing with those, so keep the ones that are current.
+      layoutCache.source = nodes
+      layoutCache.edges = edges
       return layoutCache.nodes
     }
 
-    // Compute new layout
-    const computed = computeLayout(
-      nodes,
-      edges,
-      forceConfig,
-      layoutCache.nodes,
-      expansionAnchors,
-      clusterAnchors,
-      clusterForceStrengthRef.current,
-      clusterSignature,
-    )
+    const simulation = layoutCache.simulation
+    const atRest = simulation !== null && simulation.alpha() <= SETTLED_ALPHA
+    const scale = connectionScaleRef.current
+    const radiusOf = (id: string) => drawnRadius(id, scale)
+    const computed =
+      sameSettings && atRest && onlyTailChanged(nodes)
+        ? growSettledLayout(
+            nodes,
+            edges,
+            forceConfig,
+            layoutCache.nodes,
+            radiusOf,
+            expansionAnchors,
+            clusterAnchors,
+            clusterForceStrengthRef.current,
+          )
+        : computeLayout(
+            nodes,
+            edges,
+            forceConfig,
+            layoutCache.nodes,
+            radiusOf,
+            expansionAnchors,
+            clusterAnchors,
+            clusterForceStrengthRef.current,
+            clusterSignature,
+          )
 
     // Update cache
-    layoutCache.signature = signature
+    layoutCache.source = nodes
+    layoutCache.edges = edges
+    layoutCache.settings = settings
     layoutCache.nodes = computed
 
     return computed
@@ -506,7 +632,7 @@ export function useForceLayout({
   // bumping layoutTick each frame so consumers (usePositionInterpolation)
   // re-sync the mutated node positions. Generalizes the old reheat poll into a
   // reusable settler parameterized by a starting alpha. The internal d3 timer
-  // is stopped (in computeLayout) so ticking happens only here — never on the
+  // is stopped (in buildSimulation) so ticking happens only here — never on the
   // main thread in a blocking loop, and never double-ticked.
   const runSimulationAsync = useCallback((targetAlpha: number) => {
     const sim = layoutCache.simulation
@@ -535,7 +661,7 @@ export function useForceLayout({
       sim.tick()
       setLayoutTick((t) => t + 1)
 
-      if (sim.alpha() > 0.01) {
+      if (sim.alpha() > SETTLED_ALPHA) {
         rafRef.current = requestAnimationFrame(step)
       } else {
         rafRef.current = null
@@ -547,14 +673,16 @@ export function useForceLayout({
   }, [])
 
   // Kick off settling whenever a new layout is built. The starting alpha is
-  // chosen once in computeLayout and stashed on layoutCache (0.3 gentle append /
+  // chosen once in computeLayout and left on the simulation (0.3 gentle append /
   // 0.7 cluster-mode relocate / 1.0 fresh overview), so the two call sites can
-  // never disagree.
+  // never disagree. A layout that only took in newcomers is at rest already.
   useEffect(() => {
     if (layoutNodes.length === 0) return
 
-    runSimulationAsync(layoutCache.lastSettleAlpha)
+    const alpha = layoutCache.simulation?.alpha() ?? 0
+    if (alpha > SETTLED_ALPHA) runSimulationAsync(alpha)
 
+    // Even when nothing was started here: a reheat may start it later.
     return () => {
       if (rafRef.current != null) {
         cancelAnimationFrame(rafRef.current)

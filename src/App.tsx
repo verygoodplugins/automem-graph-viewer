@@ -4,9 +4,19 @@ import { Keyboard, Radio, Settings } from 'lucide-react'
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from 'react-resizable-panels'
 import { useQueryClient } from '@tanstack/react-query'
 import { useGraphSnapshot, useGraphNeighbors, useGraphStats, useRecall } from './hooks/useGraphData'
-import { useExpandableGraph } from './hooks/useExpandableGraph'
-import { activity, pulsePath, rippleFrom } from './lib/activity'
+import { useExpandableGraph, type ExpandPayload } from './hooks/useExpandableGraph'
+import { activity, LIVE_SPOTLIGHT_GROUP } from './lib/activity'
+import {
+  EXPAND_GROUP,
+  PATH_GROUP,
+  pulsePath,
+  RIPPLE_GROUP,
+  rippleFrom,
+  stageExpansion,
+  syncRipple,
+} from './lib/choreography'
 import { importanceRangeOf } from './lib/importanceScale'
+import { connectionReferenceOf, countConnections } from './lib/connectionScale'
 import { normalizeNode } from './lib/normalizeNode'
 import { getDefaultHandBridgeUrl } from './lib/handBridge'
 import {
@@ -47,6 +57,7 @@ import { usePathfinding } from './hooks/usePathfinding'
 import { useTimeTravel } from './hooks/useTimeTravel'
 import { useSoundEffects } from './hooks/useSoundEffects'
 import type {
+  GraphEdge,
   GraphNode,
   RelationType,
   FilterState,
@@ -144,7 +155,7 @@ const RECALL_GROUP = 'recall'
 /** How many of the best results flash. More than this reads as one burst, not an order. */
 const RECALL_FLASH_MAX = 12
 /** Gap between one result's flash and the next. */
-const RECALL_STEP_MS = 90
+const RECALL_STEP_MS = 160
 const EMPTY_EDGES: import('./lib/types').GraphEdge[] = []
 
 export default function App() {
@@ -463,7 +474,7 @@ export default function App() {
     [edges],
   )
 
-  // The importance range size and glow are drawn on (lib/importanceScale): the
+  // The importance range resting light is drawn on (lib/importanceScale): the
   // loaded overview's own range, with its top cut at the max-importance filter.
   // That filter is applied here, not by the server, so it never resets the
   // reducer; without the cut, lowering it would leave everything still in view
@@ -475,6 +486,16 @@ export default function App() {
     if (!loaded) return null
     return maxImportanceFilter < loaded[1] ? ([loaded[0], maxImportanceFilter] as const) : loaded
   }, [hasGraph, graph.overviewImportance, data, maxImportanceFilter])
+
+  // How connected each loaded memory is, which is its size (lib/connectionScale).
+  // Counted over everything loaded, before any filter: hiding memories or links
+  // must not resize the rest. The nodes matter as well as the edges, because an
+  // expansion can load the missing end of a link that was already here.
+  const connectionScale = useMemo(() => {
+    const counts = countConnections(rawNodes, edges)
+    const frozen = hasGraph ? graph.overviewConnections : null
+    return { counts, reference: frozen ?? connectionReferenceOf(counts) }
+  }, [rawNodes, edges, hasGraph, graph.overviewConnections])
 
   // Apply archive threshold default on first successful load
   useEffect(() => {
@@ -903,6 +924,7 @@ export default function App() {
         // Only if this expansion is still the undoable one. Otherwise the
         // undo is a no-op and nothing was removed.
         if (prevLastExpansionRef.current !== last) return
+        activity.cancelGroup(EXPAND_GROUP)
         undoLastExpansion()
         // Don't leave a removed node selected — it no longer exists in view.
         setSelectedNode((prev) => (prev && removedIds.has(prev.id) ? null : prev))
@@ -1086,7 +1108,7 @@ export default function App() {
     return shown
   }, [visibleNodeIds, timeTravelVisible])
 
-  // Drawn and not dimmed by the tag filter: what a search or a recall may light.
+  // Drawn and not dimmed by the tag filter: what a search or a live event may light.
   const tagVisible = tagCloud.hasActiveFilter ? tagCloud.filteredNodeIds : null
   const drawnIds = useMemo(() => {
     if (!tagVisible) return tickerSelectableIds
@@ -1139,19 +1161,44 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isAuthenticated, recallHasScene, closeRecall])
 
-  // A live recall flashes only while nothing the user is looking at has the scene.
-  const recallFlashIds =
-    searchActive || selectedNode || pathActive || openRecall ? null : drawnIds
+  // A live event dims the scene unless a search or a path has it. It also does so
+  // over a memory or a recall the user is looking into, once they have left it
+  // alone for a while: then the viewer is being watched, not used.
+  const liveSceneTaken = searchActive || pathActive
+  const liveFocusKey = selectedNode?.id ?? openRecall
 
+  // Goes up each time an activity row brings a memory up, also one that is
+  // selected already: what a selection plays then plays again.
+  const [selectionReplay, setSelectionReplay] = useState(0)
   const handleActivitySelect = useCallback(
-    (id: string) => {
+    (id: string | null) => {
+      if (id === null) {
+        setSelectedNode(null)
+        return
+      }
       // Gentle re-target, like a direct click. The search-result "fly in and
       // frame" is far too close for a memory that only just landed.
       const node = nodesRef.current.find((n) => n.id === id)
-      if (node) handleNodeSelect(node)
+      if (!node) return
+      handleNodeSelect(node)
+      // While a path is being picked the click was its far end, not a selection.
+      if (pathfinding.isSelectingTarget) return
+      // Unlike a click in the graph, which looks inside an open recall: only one
+      // row can be pressed, so the recall's row lets go.
+      closeRecall()
+      setSelectionReplay((n) => n + 1)
     },
-    [handleNodeSelect],
+    [handleNodeSelect, pathfinding.isSelectingTarget, closeRecall],
   )
+  // The selection effect does not run for a memory that is selected already, so
+  // reopen the inspector (it can be dragged shut) and return the camera here. On
+  // a new selection both have just been done, and doing them again changes nothing.
+  useEffect(() => {
+    const id = lastNavigatedIdRef.current
+    if (selectionReplay === 0 || !id) return
+    if (inspectorPanelRef.current?.isCollapsed()) inspectorPanelRef.current.resize(inspectorSizeRef.current)
+    navigateForBookmarksRef.current?.(id)
+  }, [selectionReplay])
 
   // prefers-reduced-motion: no travelling dots, no swell. Activity still shows
   // as a soft fade on the memory itself.
@@ -1167,42 +1214,87 @@ export default function App() {
 
   // Hop ripple: selecting a memory sends a wave out along the links that are
   // actually drawn (same visibility rules as the edge renderer), one hop at a
-  // time. The caption says what it is: the graph neighbourhood. Recall does not
-  // work like this, and nothing on screen may suggest it does.
-  const rippleScope = useRef({
-    edges: filteredEdges,
-    relationshipVisibility,
-    timeVisible: timeTravel.isActive ? timeTravel.visibleNodes : null,
-    tagVisible: tagCloud.hasActiveFilter ? tagCloud.filteredNodeIds : null,
-  })
-  rippleScope.current = {
-    edges: filteredEdges,
-    relationshipVisibility,
-    timeVisible: timeTravel.isActive ? timeTravel.visibleNodes : null,
-    tagVisible: tagCloud.hasActiveFilter ? tagCloud.filteredNodeIds : null,
-  }
-  const [rippleHops, setRippleHops] = useState<number[] | null>(null)
-  const selectedId = selectedNode?.id ?? null
-  useEffect(() => {
-    if (!selectedId) {
-      activity.cancelGroup('ripple')
-      setRippleHops(null)
-      return
-    }
-    const { edges: scopeEdges, relationshipVisibility: shown, timeVisible, tagVisible } =
-      rippleScope.current
-    const drawn = scopeEdges.filter((e) => {
-      if (!isRelationVisible(e.type, shown)) return false
-      if (timeVisible && !(timeVisible.has(e.source) && timeVisible.has(e.target))) return false
+  // time, and leaves them lit for as long as the memory is selected. The caption
+  // says what it is: the graph neighbourhood. Recall does not work like this, and
+  // nothing on screen may suggest it does. A path has its own light, so the
+  // ripple's goes while there is one.
+  const rippleId = selectedNode && !pathActive ? selectedNode.id : null
+  const drawnLinksRef = useRef<() => GraphEdge[]>(() => [])
+  drawnLinksRef.current = () =>
+    filteredEdges.filter((e) => {
+      if (!isRelationVisible(e.type, relationshipVisibility)) return false
+      if (
+        timeTravelVisible &&
+        !(timeTravelVisible.has(e.source) && timeTravelVisible.has(e.target))
+      )
+        return false
       // The edge renderer keeps a link if EITHER end matches the tag filter.
       if (tagVisible && !tagVisible.has(e.source) && !tagVisible.has(e.target)) return false
       return true
     })
-    const { hops, durationMs } = rippleFrom(selectedId, drawn)
+  const [rippleHops, setRippleHops] = useState<number[] | null>(null)
+  useEffect(() => {
+    // Whatever was being expanded belonged to the memory selected before.
+    activity.cancelGroup(EXPAND_GROUP)
+    if (!rippleId) {
+      activity.cancelGroup(RIPPLE_GROUP)
+      setRippleHops(null)
+      return
+    }
+    const { hops, durationMs } = rippleFrom(rippleId, drawnLinksRef.current())
     setRippleHops(hops.length > 0 ? hops : null)
     const timer = window.setTimeout(() => setRippleHops(null), durationMs + 2500)
     return () => window.clearTimeout(timer)
-  }, [selectedId])
+  }, [rippleId, selectionReplay])
+
+  // Memories joining from the inspector's "Expand into graph" play one after
+  // another (lib/choreography). Set up before the graph has them.
+  const expansionInAt = useRef(0)
+  const { expand: expandGraph, nodeIds: graphNodeIds, edges: graphEdges } = graph
+  const handleExpand = useCallback(
+    (payload: ExpandPayload) => {
+      // One thing lit at a time. The user is here: the live event gives way.
+      activity.cancelGroup(LIVE_SPOTLIGHT_GROUP)
+      const shown = (e: GraphEdge) => isRelationVisible(e.type, relationshipVisibility)
+      const lastInMs = stageExpansion(payload.centerId, payload.nodes, payload.edges.filter(shown), {
+        nodeIds: graphNodeIds,
+        links: graphEdges.filter(shown),
+      })
+      expansionInAt.current = performance.now() + lastInMs
+      expandGraph(payload)
+    },
+    [expandGraph, graphNodeIds, graphEdges, relationshipVisibility],
+  )
+  // Its memories may be in a new overview, where they are simply there.
+  useEffect(() => activity.cancelGroup(EXPAND_GROUP), [data])
+
+  // The links in view changed under a selection. Light the ones the memory has
+  // now, once an expansion has drawn its own. Playing the timeline changes them
+  // on every frame: a wait that is running is left to run and then reads the
+  // latest, or it would start over each time and never get there.
+  const rippleIdRef = useRef(rippleId)
+  rippleIdRef.current = rippleId
+  const rippleSyncTimer = useRef(0)
+  useEffect(() => {
+    if (rippleSyncTimer.current) return
+    const sync = () => {
+      const left = expansionInAt.current - performance.now()
+      if (left > 0) {
+        rippleSyncTimer.current = window.setTimeout(sync, left)
+        return
+      }
+      rippleSyncTimer.current = 0
+      if (rippleIdRef.current) syncRipple(rippleIdRef.current, drawnLinksRef.current())
+    }
+    rippleSyncTimer.current = window.setTimeout(sync, 150)
+  }, [filteredEdges, relationshipVisibility, timeTravelVisible, tagVisible])
+  useEffect(
+    () => () => {
+      window.clearTimeout(rippleSyncTimer.current)
+      rippleSyncTimer.current = 0
+    },
+    [],
+  )
 
   // Found path: one pulse runs it from source to target, so the direction of
   // the trace is visible. Keyed on the memories, not the path object, which is
@@ -1211,7 +1303,7 @@ export default function App() {
   const pathKey = pathfinding.currentPath?.path.map((step) => step.nodeId).join('\n') ?? ''
   useEffect(() => {
     if (!pathKey) {
-      activity.cancelGroup('path')
+      activity.cancelGroup(PATH_GROUP)
       return
     }
     pulsePath(pathKey.split('\n'))
@@ -1252,6 +1344,7 @@ export default function App() {
   // (brightness is not rank), no dots travel (nothing moved along a link), and
   // it plays once per search: not on a refetch, a type pill or a loaded result.
   const flashTerm = recallData ? recallTerm : ''
+  const selectedId = selectedNode?.id ?? null
   const flashScope = useRef({ scene: searchScene, selectedId })
   flashScope.current = { scene: searchScene, selectedId }
   const flashIds = useRef<string[]>([])
@@ -1641,6 +1734,7 @@ export default function App() {
                 expansionAnchors={graph.expansionAnchors}
                 newNodeIds={graph.newNodeIds}
                 importanceScale={importanceScale}
+                connectionScale={connectionScale}
                 frontierCount={frontierCount}
                 searchTypeFilter={searchTypeFilter}
                 onReheatReady={handleReheatReady}
@@ -1671,9 +1765,11 @@ export default function App() {
                   minImportance={filters.importanceRange[0]}
                   types={filters.types}
                   selectableIds={tickerSelectableIds}
+                  selectedId={selectedId}
                   onSelectNode={handleActivitySelect}
                   drawnIds={drawnIds}
-                  recallFlashIds={recallFlashIds}
+                  sceneTaken={liveSceneTaken}
+                  focusKey={liveFocusKey}
                   openRecall={openRecall}
                   onToggleRecall={handleToggleRecall}
                 />
@@ -1877,7 +1973,7 @@ export default function App() {
                 onTagClick={handleInspectorTagClick}
                 onRelationshipTypeClick={handleRelationshipTypeClick}
                 relationshipVisibility={relationshipVisibility}
-                onExpand={graph.expand}
+                onExpand={handleExpand}
                 existingNodeIds={visibleNodeIds}
                 recallExplain={recallExplain}
                 recallTerm={recallTerm}

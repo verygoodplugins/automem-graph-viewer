@@ -70,7 +70,7 @@ function ClusterBoundary({
     if (materialRef.current) {
       const diff = effectiveTarget - currentOpacityRef.current;
       currentOpacityRef.current += diff * Math.min(1, delta * FADE_SPEED);
-      // Additive, so it has to all but go when a live recall dims the scene.
+      // Additive, so it has to all but go when a live event dims the scene.
       materialRef.current.opacity =
         currentOpacityRef.current * (1 - 0.9 * activity.recede(performance.now()));
     }
