@@ -3,6 +3,10 @@
 > Step 6 of the December 2026 build order. Follows the live pulse and why
 > recalled specs. The behaviour below was approved before any code was written;
 > the calls made while building are listed at the end.
+>
+> Since then every live event plays the way a recall does here: see "Every event
+> plays like this" below. Where the text above it says a recall's flash, dim or
+> names, the same now holds for a stored, linked, updated or deleted memory.
 
 ## Why
 
@@ -98,6 +102,18 @@ once. A memory that is gone (404) is counted as such and not offered again. One
 that failed for another reason can be retried. The answer is dropped if the
 recall was closed or the overview was replaced meanwhile.
 
+**Every event plays like this.** A store, a link, an update and a delete dim the
+scene and light their memories with their names, as a recall does, in the same
+queue. A link sends one dot along itself, and its far end lights as the dot gets
+there. The memory or link joins the graph at once whatever the queue looks like.
+When the scene is not free, a recall is listed only and the others flash without
+the dim. Links that enrichment adds after a store draw themselves in without
+one: they have no ticker row, and the store has just had the scene.
+
+**Hovering a row** shows everything its event says: the query and the results of a
+recall, the text of a stored memory, both ends of a link. Nothing is fetched for
+it, so a memory that is not loaded is counted and not named.
+
 ## How it is built
 
 - `lib/ownRecalls.ts`: `fetchRecall` registers a search before it is sent, because
@@ -106,10 +122,11 @@ recall was closed or the overview was replaced meanwhile.
   known.
 - `lib/streamEvents.ts`: a recall row carries `recall: { ids, total, own, elapsed }`.
   `nodeIds` stays empty, so the row is opened and never selects a single memory.
-- `hooks/useLiveActivity.ts`: a `memory.recall` case, given one value by `App`:
-  the ids that may flash, or null while the user's focus is elsewhere.
-- `lib/activity.ts`: recall flashes are their own group, `LIVE_RECALL_GROUP`, so
-  they can be stopped without stopping a store or a link. Pause holds both. The
+- `hooks/useLiveSpotlight.ts`: when an event may have the scene, given by `App`: the
+  ids that may light, whether a search or a path has it, and what the user is
+  looking into. `playLive` in `lib/choreography.ts` is the show itself.
+- `lib/activity.ts`: the show is its own group, `LIVE_SPOTLIGHT_GROUP`, so it can
+  be stopped without stopping a memory or a link coming in. Pause holds both. The
   dim is a `Backdrop` on the same bus, read once per frame. Putting the results in
   the search spotlight instead would re-render the canvas and recolour every link
   twice per recall.
@@ -119,16 +136,17 @@ recall was closed or the overview was replaced meanwhile.
 
 ## Calls made while building
 
-1. Recalls play one after another, never on top of each other: two at once would
+1. Events play one after another, never on top of each other: two at once would
    not show which memories belong together. The next one's dim comes up before the
    last one's goes, so the scene does not pump. One that would have to wait more
-   than 5 s is listed only.
+   than 10 s does not get the scene.
 2. "In the order returned", not "in rank order". A recall can be sorted by time and
    the event does not say so.
 3. Loading has no Undo. It is an `append`, like a live arrival. `expand` would
    offer one, but it names a single centre memory. For the same reason it retires
    the Undo of the expansion before it.
-4. A store or a link that happens during a dim still shows at full strength.
+4. A store or a link that happens during a dim comes into the graph right away and
+   has its own turn after it.
 5. An opened recall counts as the user's focus, so other recalls do not flash
    over it.
 

@@ -97,7 +97,7 @@ const FIRE_SWELL = 0.35;
 const MAX_NODE_GLOW = 6;
 // Path / tag-filter dimming, relative to RESTING_BRIGHTNESS_FLOOR.
 const DIMMED_BRIGHTNESS = RESTING_BRIGHTNESS_FLOOR * 0.5;
-// A live recall holds the scene for a moment (the backdrop in lib/activity.ts):
+// A live event holds the scene for a moment (the backdrop in lib/activity.ts):
 // its memories stay as bright as search matches, and everything else goes down
 // to this share of its light, links included.
 const SPOTLIT_BRIGHTNESS = 2.0;
@@ -1815,7 +1815,7 @@ interface LitLink {
 
 /**
  * Links drawn a second time as light, for two reasons:
- *  - both of their ends are results of a live recall. They glow in place, with
+ *  - both of their ends are lit by the same live event. They glow in place, with
  *    nothing travelling along them: they say that two of the results are linked,
  *    not that the recall went that way;
  *  - activity travelled them (a trace on the bus). Drawn as far as it has come.
@@ -1922,7 +1922,7 @@ function useLitLinks() {
         if (!link) continue;
         let level = activity.traceLevel(trace, now) * linkOpacity;
         if (level <= 0) continue;
-        // It steps back for a recall like the memories it joins.
+        // It steps back for a live event like the memories it joins.
         if (backdrops.length > 0) {
           const receded = Math.min(
             activity.recede(now, trace.source),
@@ -2193,7 +2193,7 @@ function BatchedEdges({
       return;
     }
 
-    // A live recall: the web steps back with the memories. The material's color
+    // A live event: the web steps back with the memories. The material's color
     // multiplies the vertex colors, so this costs no upload.
     const now = performance.now();
     (lineRef.current.material as THREE.LineBasicMaterial).color.setScalar(
@@ -2626,7 +2626,7 @@ function InstancedNodes({
     const activityLive = !activity.nodesIdle;
     const reducedMotion = activity.reducedMotion;
     const birthsPending = activity.birthsPending;
-    // Something holds the scene: a live recall, or an expansion playing.
+    // Something holds the scene: a live event, or an expansion playing.
     const backdropUp = activity.backdrops.length > 0;
     halos.begin();
 
@@ -2750,7 +2750,7 @@ function InstancedNodes({
         finalScale *= 1 + FIRE_SWELL * fire;
       }
 
-      // A live recall: one of its results stays lit, anything else steps back.
+      // A live event: one of its memories stays lit, anything else steps back.
       const lit = backdropUp ? activity.litLevel(node.id, frameNow) : 0;
       if (lit > 0 && !reducedMotion) {
         finalScale *= 1 + LIT_SWELL * lit;

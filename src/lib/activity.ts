@@ -16,8 +16,8 @@
  *    a flash that is a few memories out of thousands can be seen at all.
  *
  * Everything that animates activity goes through here — a click's hop ripple,
- * a found path, an expansion (all three staged in lib/choreography.ts), and the
- * production event stream — so the scene has one visual vocabulary and the
+ * a found path, an expansion and what the production event stream brings (all
+ * four staged in lib/choreography.ts) — so the scene has one visual vocabulary and the
  * renderer has one thing to read.
  *
  * This is deliberately a plain module singleton (like `soundManager`), not
@@ -35,16 +35,19 @@
  * `timeFor`.
  */
 
-/** What the live stream fires for stores, links, updates and deletes. */
+/**
+ * What the live stream does to the graph itself: memories growing in, links
+ * drawing themselves. Also a flash that may not have the scene.
+ */
 export const LIVE_GROUP = 'live'
 /**
- * The results of someone else's recall, off the live stream. A group of its
- * own, so taking up a search or a selection stops a recall flash and leaves a
- * new memory or link playing.
+ * The live event that has the scene (`playLive` in lib/choreography). A group of
+ * its own, so taking up a search or a selection stops the show and leaves a new
+ * memory or link coming in.
  */
-export const LIVE_RECALL_GROUP = 'live-recall'
+export const LIVE_SPOTLIGHT_GROUP = 'live-spotlight'
 /** Everything the live stream fires. Pause holds these. */
-export const LIVE_GROUPS = [LIVE_GROUP, LIVE_RECALL_GROUP] as const
+export const LIVE_GROUPS = [LIVE_GROUP, LIVE_SPOTLIGHT_GROUP] as const
 
 /** How long a node takes to swell to full brightness. */
 export const FIRE_ATTACK_MS = 240
@@ -125,6 +128,8 @@ export interface LinkTrace {
   group?: string
   /** Let go: fades from the level and length it had. On the REAL clock, like a backdrop. */
   released?: { at: number; reach: number; level: number }
+  /** When a newer backdrop of its group takes over (see `Backdrop.handover`). */
+  handover?: number
 }
 
 /** A link that has just come into the graph and is still drawing itself in. */
@@ -276,7 +281,7 @@ class ActivityBus {
    */
   reducedMotion = false
 
-  /** Name the memories a recall lights. Private text: on only while the ticker shows its own. */
+  /** Name the memories a live event lights. Private text: on only while the ticker shows its own. */
   titles = false
 
   setTitles(on: boolean): void {
@@ -367,6 +372,7 @@ class ActivityBus {
       if (t.group !== group || t.released) continue
       t.at += shift
       t.until += shift
+      if (t.handover !== undefined) t.handover += shift
     }
     this.growths.forEach((g) => {
       if (g.group === group) g.at += shift
@@ -442,6 +448,22 @@ class ActivityBus {
   }
 
   /**
+   * Let a link that joins the graph draw itself in from `source`. Like `bear`,
+   * call it before the link is added.
+   */
+  grow(source: string, target: string, opts: Omit<PulseOptions, 'trace'> = {}): void {
+    if (!source || !target || source === target) return
+    this.growths.set(linkKey(source, target), {
+      from: source,
+      at: this.timeFor(opts.group, performance.now()) + (opts.delayMs ?? 0),
+      duration: opts.durationMs ?? DEFAULT_PULSE_MS,
+      start: 0,
+      group: opts.group,
+    })
+    this.notify()
+  }
+
+  /**
    * Light a link from `source` to `target` and leave it lit for `holdMs`, with or
    * without a dot (see `firePulse`). Like a dot, it only shows on a link that is
    * drawn.
@@ -451,7 +473,7 @@ class ActivityBus {
     const duration = opts.durationMs ?? DEFAULT_PULSE_MS
     const at = this.timeFor(opts.group, performance.now()) + (opts.delayMs ?? 0)
     const key = linkKey(source, target)
-    if (opts.grows) this.growths.set(key, { from: source, at, duration, start: 0, group: opts.group })
+    if (opts.grows) this.grow(source, target, opts)
     if (this.traces.length >= MAX_TRACES) {
       // Full of what the last selection left behind: that is on its way out, and
       // this may be here to stay. The one that has faded the most makes way.
@@ -515,7 +537,7 @@ class ActivityBus {
     if (time <= t.at) return 0
     const rise = this.reducedMotion ? smooth((time - t.at) / t.duration) : 1
     const fall = time <= t.until ? 1 : 1 - smooth((time - t.until) / TRACE_OUT_MS)
-    return t.intensity * rise * fall
+    return t.intensity * rise * fall * beforeHandover(t.handover, time)
   }
 
   /**
@@ -533,17 +555,18 @@ class ActivityBus {
    * end. Null once it is whole, as is every link nobody asked to grow, so a
    * growth that is lost (Undo, a cleared bus) can never leave a link missing.
    */
-  growth(key: string, now: number): { from: string; reach: number } | null {
+  growth(key: string, now: number): { from: string; reach: number; startsIn: number } | null {
     const g = this.growths.get(key)
     if (!g) return null
-    const t = (this.timeFor(g.group, now) - g.at) / g.duration
+    const elapsed = this.timeFor(g.group, now) - g.at
+    const t = elapsed / g.duration
     if (t >= 1) {
       this.growths.delete(key)
       return null
     }
     // Reduced motion: it is just there when the memory at its far end is.
     const gone = this.reducedMotion ? 0 : travel(t)
-    return { from: g.from, reach: g.start + (1 - g.start) * gone }
+    return { from: g.from, reach: g.start + (1 - g.start) * gone, startsIn: -elapsed }
   }
 
   /**
@@ -588,6 +611,9 @@ class ActivityBus {
           if (f.group === opts.group) f.handover ??= at
         }
       })
+      for (const t of this.traces) {
+        if (t.group === opts.group) t.handover ??= at
+      }
     }
     this.backdrops.push({
       litAt: new Map(lit.map(({ id, delayMs }) => [id, start + delayMs])),

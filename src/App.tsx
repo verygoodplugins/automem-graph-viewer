@@ -5,7 +5,7 @@ import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from
 import { useQueryClient } from '@tanstack/react-query'
 import { useGraphSnapshot, useGraphNeighbors, useGraphStats, useRecall } from './hooks/useGraphData'
 import { useExpandableGraph, type ExpandPayload } from './hooks/useExpandableGraph'
-import { activity, LIVE_RECALL_GROUP } from './lib/activity'
+import { activity, LIVE_SPOTLIGHT_GROUP } from './lib/activity'
 import {
   EXPAND_GROUP,
   PATH_GROUP,
@@ -1108,7 +1108,7 @@ export default function App() {
     return shown
   }, [visibleNodeIds, timeTravelVisible])
 
-  // Drawn and not dimmed by the tag filter: what a search or a recall may light.
+  // Drawn and not dimmed by the tag filter: what a search or a live event may light.
   const tagVisible = tagCloud.hasActiveFilter ? tagCloud.filteredNodeIds : null
   const drawnIds = useMemo(() => {
     if (!tagVisible) return tickerSelectableIds
@@ -1161,11 +1161,11 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isAuthenticated, recallHasScene, closeRecall])
 
-  // A live recall plays unless a search or a path has the scene. It also plays
+  // A live event dims the scene unless a search or a path has it. It also does so
   // over a memory or a recall the user is looking into, once they have left it
   // alone for a while: then the viewer is being watched, not used.
-  const recallFlashIds = searchActive || pathActive ? null : drawnIds
-  const recallFocusKey = selectedNode?.id ?? openRecall
+  const liveSceneTaken = searchActive || pathActive
+  const liveFocusKey = selectedNode?.id ?? openRecall
 
   // Goes up each time an activity row brings a memory up, also one that is
   // selected already: what a selection plays then plays again.
@@ -1253,8 +1253,8 @@ export default function App() {
   const { expand: expandGraph, nodeIds: graphNodeIds, edges: graphEdges } = graph
   const handleExpand = useCallback(
     (payload: ExpandPayload) => {
-      // One thing lit at a time. The user is here: the recall gives way.
-      activity.cancelGroup(LIVE_RECALL_GROUP)
+      // One thing lit at a time. The user is here: the live event gives way.
+      activity.cancelGroup(LIVE_SPOTLIGHT_GROUP)
       const shown = (e: GraphEdge) => isRelationVisible(e.type, relationshipVisibility)
       const lastInMs = stageExpansion(payload.centerId, payload.nodes, payload.edges.filter(shown), {
         nodeIds: graphNodeIds,
@@ -1768,8 +1768,8 @@ export default function App() {
                   selectedId={selectedId}
                   onSelectNode={handleActivitySelect}
                   drawnIds={drawnIds}
-                  recallFlashIds={recallFlashIds}
-                  recallFocusKey={recallFocusKey}
+                  sceneTaken={liveSceneTaken}
+                  focusKey={liveFocusKey}
                   openRecall={openRecall}
                   onToggleRecall={handleToggleRecall}
                 />

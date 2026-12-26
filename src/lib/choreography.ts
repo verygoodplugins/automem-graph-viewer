@@ -7,7 +7,16 @@
  * always plays the same way.
  */
 
-import { activity, FIRE_DECAY_MS, linkKey, MAX_PULSES, MAX_TRACES } from './activity'
+import {
+  activity,
+  BACKDROP_IN_MS,
+  FIRE_DECAY_MS,
+  linkKey,
+  LIVE_GROUP,
+  LIVE_SPOTLIGHT_GROUP,
+  MAX_PULSES,
+  MAX_TRACES,
+} from './activity'
 
 export const RIPPLE_GROUP = 'ripple'
 export const PATH_GROUP = 'path'
@@ -364,4 +373,99 @@ export function stageExpansion(
   )
   plays.forEach((play) => play())
   return last
+}
+
+// ---------------------------------------------------------------------------
+// Something that just happened in the store
+// ---------------------------------------------------------------------------
+
+/** The scene starts to step back this long before the first memory lights. */
+export const LIVE_LEAD_MS = 400
+/** Time between two memories of one event lighting: slow enough to read, */
+const LIVE_STEP_MS = 220
+/** but all of them are lit this long after the first. */
+const LIVE_SPREAD_MS = 3000
+/** The light travels a new link in this time. */
+export const LIVE_LINK_MS = 1400
+/**
+ * How long they stay lit and named, with the rest dimmed, after the last one has
+ * lit. Events play one after another and the next starts as this ends: two at
+ * once would read as one. With one waiting, the shorter hold does.
+ */
+const LIVE_HOLD_MS = 4000
+const LIVE_MIN_HOLD_MS = 1500
+/** An event that would start later than this after it happened does not get the scene. */
+const LIVE_MAX_WAIT_MS = 10000
+
+export interface LiveMoment {
+  /** The memories it is about, in order. Only ones that are drawn. */
+  ids: readonly string[]
+  /** The link it is about, between two of them. */
+  link?: { from: string; to: string } | null
+}
+
+function lightLive({ ids, link }: LiveMoment, startMs: number, group: string): void {
+  liveOrder({ ids, link }).forEach(({ id, delayMs }) => {
+    if (id !== link?.to) {
+      activity.fireNode(id, { delayMs: startMs + delayMs, group })
+      return
+    }
+    // A new link that has yet to start drawing itself does so along with this
+    // light. One that is there already, or on its way, is only travelled. The
+    // link keeps its own clock: stopping the light must not touch it.
+    const startsIn = activity.growth(linkKey(link.from, id), performance.now())?.startsIn ?? 0
+    activity.firePulse(link.from, id, {
+      delayMs: startMs === 0 && startsIn > 0 ? startsIn : startMs + LIVE_LEAD_MS,
+      durationMs: LIVE_LINK_MS,
+      group,
+      trace: { holdMs: LIVE_HOLD_MS },
+    })
+  })
+}
+
+/** When each memory of a live event lights: in turn, or as the light gets there. */
+function liveOrder({ ids, link }: LiveMoment): { id: string; delayMs: number }[] {
+  const step = Math.min(LIVE_STEP_MS, LIVE_SPREAD_MS / Math.max(1, ids.length))
+  return ids.map((id, i) => ({
+    id,
+    delayMs: LIVE_LEAD_MS + (id === link?.to ? LIVE_LINK_MS : i * step),
+  }))
+}
+
+/**
+ * Give the scene to a live event, whatever kind it is: everything else steps
+ * back, and its memories light one after another with their names. All of them
+ * equally bright: brightness is not rank. A dot only runs along a link the event
+ * itself is about. For a recall nothing travelled.
+ *
+ * Returns how long it waits for its turn, ms. Null if that would be too long,
+ * with the `waitedMs` since it happened: nothing plays then.
+ */
+export function playLive(moment: LiveMoment, waitedMs = 0): number | null {
+  if (moment.ids.length === 0) return null
+  const group = LIVE_SPOTLIGHT_GROUP
+  // Its dim comes up while the last one is still held, so the scene does not
+  // brighten in between. The last one gives way as soon as it has been seen.
+  activity.yieldBackdrops(group)
+  const heldFor = activity.heldUntil(group) - BACKDROP_IN_MS - performance.now()
+  const wait = Math.max(0, heldFor)
+  if (waitedMs + wait > LIVE_MAX_WAIT_MS) return null
+  const lit = liveOrder(moment)
+  const allLitMs = Math.max(...lit.map((l) => l.delayMs))
+  activity.openBackdrop(
+    lit.map(({ id, delayMs }) => ({ id, delayMs: wait + delayMs })),
+    {
+      delayMs: wait,
+      holdMs: allLitMs + LIVE_HOLD_MS,
+      minHoldMs: allLitMs + LIVE_MIN_HOLD_MS,
+      group,
+    },
+  )
+  lightLive(moment, wait, group)
+  return wait
+}
+
+/** The same event while the scene is not its to take: its memories flash where they are. */
+export function flashLive(moment: LiveMoment): void {
+  lightLive(moment, 0, LIVE_GROUP)
 }

@@ -5,7 +5,6 @@ import { useLiveActivity } from '@/hooks/useLiveActivity'
 import { usePersistentState } from '@/hooks/usePersistentState'
 import type { ExpandableGraph } from '@/hooks/useExpandableGraph'
 import { activity } from '@/lib/activity'
-import { memoryTitle } from '@/lib/memoryTitle'
 import type { RecallRef } from '@/lib/streamEvents'
 import { ActivityTicker, type PressedRow } from './ActivityTicker'
 
@@ -34,12 +33,15 @@ interface LiveActivityPanelProps {
   selectedId: string | null
   /** Select a memory and bring it up, also when it is selected already. Null deselects. */
   onSelectNode: (id: string | null) => void
-  /** Memories that are drawn and not dimmed: what "in view" counts for a recall. */
+  /**
+   * Memories that are drawn and not dimmed: what a live event may light, and what
+   * "in view" counts for a recall.
+   */
   drawnIds: ReadonlySet<string>
-  /** `drawnIds` while a recall may flash them, null while a search or a path has the scene. */
-  recallFlashIds: ReadonlySet<string> | null
-  /** The memory or recall the user is looking into: a recall waits until they are idle. */
-  recallFocusKey: unknown
+  /** A search or a path has the scene: live events leave it alone. */
+  sceneTaken: boolean
+  /** The memory or recall the user is looking into: live events wait until they are idle. */
+  focusKey: unknown
   openRecall: RecallRef | null
   onToggleRecall: (recall: RecallRef) => void
 }
@@ -53,8 +55,8 @@ export function LiveActivityPanel({
   selectedId,
   onSelectNode,
   drawnIds,
-  recallFlashIds,
-  recallFocusKey,
+  sceneTaken,
+  focusKey,
   openRecall,
   onToggleRecall,
 }: LiveActivityPanelProps) {
@@ -87,7 +89,7 @@ export function LiveActivityPanel({
     setPressed({ ...row, snapshotKey })
   }
 
-  // The same switch names a recall's results on the graph.
+  // The same switch names what a live event lights on the graph.
   useEffect(() => {
     activity.setTitles(showText)
     return () => activity.setTitles(false)
@@ -96,10 +98,6 @@ export function LiveActivityPanel({
     () => (showText ? new Map(graph.nodes.map((n) => [n.id, n.content])) : null),
     [showText, graph.nodes],
   )
-  const titleOf = (id: string) => {
-    const content = contentById?.get(id)
-    return content && memoryTitle(content)
-  }
 
   const live = useLiveActivity({
     enabled: true,
@@ -108,8 +106,9 @@ export function LiveActivityPanel({
     snapshotKey,
     minImportance,
     types,
-    recallFlashIds,
-    focusKey: recallFocusKey,
+    drawnIds,
+    sceneTaken,
+    focusKey,
   })
 
   return (
@@ -122,7 +121,7 @@ export function LiveActivityPanel({
       onTogglePaused={() => setPaused((p) => !p)}
       showText={showText}
       onToggleShowText={() => setShownFor(showText ? null : serverUrl)}
-      titleOf={titleOf}
+      contentOf={(id) => contentById?.get(id)}
       collapsed={collapsed}
       onToggleCollapsed={() => setCollapsed((c) => !c)}
       nodeIds={selectableIds}

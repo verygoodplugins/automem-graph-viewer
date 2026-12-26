@@ -6,7 +6,7 @@ import { activity } from "@/lib/activity";
 import { memoryTitle } from "@/lib/memoryTitle";
 import type { SimulationNode } from "@/lib/types";
 
-/** Text height on screen, at any zoom: a recall is read from the overview. */
+/** Text height on screen, at any zoom: a live event is read from the overview. */
 const TITLE_PX = 13;
 const GAP_PX = 7;
 /** Of the text height. */
@@ -51,12 +51,13 @@ interface RecallTitlesProps {
 }
 
 /**
- * Names the memories a live recall lights, as each one lights. Private text that
+ * Names the memories a live event lights (a recall's results, a new memory, the
+ * two ends of a link), as each one lights. Private text that
  * nobody asked for, so only while the ticker's text is revealed
  * (`activity.titles`).
  *
  * Read from the bus once per frame, like the light itself: only this component
- * renders for a recall. Titles are placed in the order the results came back,
+ * renders for an event. Titles are placed in the order the event names them,
  * and one with no free spot beside its memory is left out, not stacked on
  * another.
  */

@@ -116,7 +116,7 @@ export function ClusterLabels({
   useFrame(({ camera, size }) => {
     const { focus, clusters: own } = boxes.current;
     own.length = 0;
-    // They step back with the rest of the scene while a live recall plays.
+    // They step back with the rest of the scene while a live event plays.
     const fade = 1 - 0.8 * activity.recede(performance.now());
     camera.updateWorldMatrix(true, false);
     groupRef.current?.traverse((o) => {

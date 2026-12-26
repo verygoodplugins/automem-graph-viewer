@@ -25,7 +25,7 @@ export const overlayTextMaterial = new THREE.MeshBasicMaterial({
 export const LABEL_ORDER = {
   cluster: 6,
   nearby: 8,
-  // 10 is the names of a recall (RecallTitles).
+  // 10 is the names of what a live event lights (RecallTitles).
   more: 11,
   selected: 12,
   hovered: 13,

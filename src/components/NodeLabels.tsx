@@ -235,7 +235,7 @@ export function NodeLabels({
         0,
       );
       label.body.scale.setScalar(em / perUnit);
-      // It steps back with its memory while a live recall plays, and like the
+      // It steps back with its memory while a live event plays, and like the
       // memory not while it is pointed at.
       const light = id === hoveredId ? 1 : 1 - 0.8 * activity.recede(time, id);
       for (const text of [label.title, label.type.current]) {

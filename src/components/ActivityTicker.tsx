@@ -17,7 +17,8 @@ import {
 } from 'lucide-react'
 import type { StreamStatus } from '@/api/stream'
 import { TYPE_COLORS } from '@/lib/palette'
-import { recallTooltip } from '@/lib/recallDetails'
+import { detailsTooltip } from '@/lib/eventDetails'
+import { memoryTitle } from '@/lib/memoryTitle'
 import { recallInView, type ActivityItem, type ActivityKind, type RecallRef } from '@/lib/streamEvents'
 import type { MemoryType } from '@/lib/types'
 
@@ -28,8 +29,8 @@ import type { MemoryType } from '@/lib/types'
  *  - PRIVATE TEXT IS MASKED BY DEFAULT. A row's facts (type, counts, timings)
  *    are always shown; memory text and search queries are a grey bar until the
  *    eye is opened. This viewer ends up on shared screens and in recordings.
- *    The same eye names a live recall's results on the graph (RecallTitles),
- *    since those come up unasked. Other node labels and the inspector show
+ *    The same eye names on the graph what a live event lights (RecallTitles),
+ *    since that comes up unasked. Other node labels and the inspector show
  *    memory text exactly as they always have. The choice is remembered for this
  *    server until it is switched off or you sign out (LiveActivityPanel).
  *  - IT CAN BE PAUSED. Anything that moves on its own gets a pause control;
@@ -37,8 +38,8 @@ import type { MemoryType } from '@/lib/types'
  *
  * A recall row says how many of its results are in view and opens as a whole
  * (see useOpenRecall). Any other row selects the memory it names. Both are
- * toggles, and at most one row is pressed. Hovering a recall lists what it asked
- * for, under the same masking rule.
+ * toggles, and at most one row is pressed. Hovering any row shows everything its
+ * event says, under the same masking rule (lib/eventDetails).
  *
  * Kind is carried by a monochrome icon plus a word. Colour stays reserved for
  * memory type, the same as everywhere else in the app.
@@ -128,8 +129,8 @@ interface ActivityTickerProps {
   /** Show memory text and search queries (masked when false). */
   showText: boolean
   onToggleShowText: () => void
-  /** Short name of a loaded memory. Nothing while text is hidden. */
-  titleOf: (id: string) => string | undefined
+  /** Text of a loaded memory. Nothing while text is hidden. */
+  contentOf: (id: string) => string | undefined
   collapsed: boolean
   onToggleCollapsed: () => void
   /** Memories currently in view; rows naming one of them are clickable. */
@@ -153,7 +154,7 @@ export function ActivityTicker({
   onTogglePaused,
   showText,
   onToggleShowText,
-  titleOf,
+  contentOf,
   collapsed,
   onToggleCollapsed,
   nodeIds,
@@ -277,7 +278,7 @@ export function ActivityTicker({
                     item={item}
                     now={now}
                     showText={showText}
-                    titleOf={titleOf}
+                    contentOf={contentOf}
                     inViewIds={item.nodeIds.filter((id) => nodeIds.has(id))}
                     pressedId={pressed?.key === item.key ? pressed.id : undefined}
                     onToggleMemory={onToggleMemory}
@@ -314,7 +315,7 @@ function TickerRow({
   item,
   now,
   showText,
-  titleOf,
+  contentOf,
   inViewIds,
   pressedId,
   onToggleMemory,
@@ -325,7 +326,7 @@ function TickerRow({
   item: ActivityItem
   now: number
   showText: boolean
-  titleOf: (id: string) => string | undefined
+  contentOf: (id: string) => string | undefined
   /** The memories the row names that are in view, in the event's order. */
   inViewIds: readonly string[]
   /**
@@ -347,7 +348,7 @@ function TickerRow({
     : item.facts
   const titles =
     recall && showText
-      ? recall.ids.flatMap((id) => titleOf(id) || []).slice(0, ROW_TITLES)
+      ? recall.ids.flatMap((id) => contentOf(id) || []).slice(0, ROW_TITLES).map(memoryTitle)
       : []
   const Icon = KIND_ICON[item.kind]
   const swatch = item.memoryType ? TYPE_COLORS[item.memoryType as MemoryType] : undefined
@@ -427,10 +428,9 @@ function TickerRow({
           toggle: () => onToggleMemory({ key: item.key, id: memoryId }),
         }
       : null
-  const title =
-    [item.details && recallTooltip(item.details, showText), action?.hint]
-      .filter(Boolean)
-      .join('\n\n') || undefined
+  const title = item.details
+    ? detailsTooltip(item.details, showText, contentOf, action?.hint) || undefined
+    : action?.hint
 
   const rowClass = 'flex items-start gap-2 w-full px-3 py-1.5 text-left'
   return (

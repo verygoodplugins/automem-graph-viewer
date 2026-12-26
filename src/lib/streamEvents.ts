@@ -1,6 +1,6 @@
 import type { StreamEvent } from '@/api/stream'
 import { currentRelationType } from '@/lib/edgeStyles'
-import { describeRecall, isNoQuery, type RecallDetails } from '@/lib/recallDetails'
+import { describeFields, describeRecall, isNoQuery, type EventDetails } from '@/lib/eventDetails'
 
 /**
  * Turns raw activity-stream events into ticker rows.
@@ -8,7 +8,7 @@ import { describeRecall, isNoQuery, type RecallDetails } from '@/lib/recallDetai
  * Every row separates FACTS (type, counts, timings — fine on a shared screen)
  * from TEXT (a content preview or a search query — private). The ticker masks
  * `text` until the user asks to see it; nothing private ever goes in `facts`.
- * A recall's `details` hold both, each line marked (see lib/recallDetails).
+ * A row's `details` hold both, each line marked (see lib/eventDetails).
  */
 
 export type ActivityKind =
@@ -48,8 +48,8 @@ export interface ActivityItem {
    * `nodeIds`: a recall is opened as a whole, it does not select one memory.
    */
   recall?: RecallRef
-  /** What a recall asked for, for the row's tooltip. Set on every recall row. */
-  details?: RecallDetails
+  /** Everything the event says, for the row's tooltip. */
+  details?: EventDetails
   /** Memory type, when the event carries one (drives the swatch). */
   memoryType?: string
   receivedAt: number
@@ -89,6 +89,39 @@ export function recallResultIds(event: StreamEvent): string[] | null {
   const raw = event.data.result_ids
   if (!Array.isArray(raw)) return null
   return Array.from(new Set(strList(raw).filter((id) => id.length > 0)))
+}
+
+/** The memories an event is about, and the link it is about if it is one. */
+export interface EventSubject {
+  /** In the event's order, without repeats. The server names 25 of a recall and 5 of a batch at most. */
+  ids: string[]
+  link: { from: string; to: string } | null
+}
+
+/** Which memories an event is about. Null when it names none. */
+export function eventSubject({ type, data }: StreamEvent): EventSubject | null {
+  const one = (id: string | null) => (id ? { ids: [id], link: null } : null)
+  switch (type) {
+    case 'memory.store': {
+      if (str(data.id)) return one(str(data.id))
+      const ids = Array.from(new Set(strList(data.ids).filter(Boolean)))
+      return ids.length > 0 ? { ids, link: null } : null
+    }
+    case 'memory.recall': {
+      const ids = recallResultIds({ type, data, timestamp: '' })
+      return ids?.length ? { ids, link: null } : null
+    }
+    case 'memory.associate': {
+      const from = str(data.memory1_id)
+      const to = str(data.memory2_id)
+      return from && to && from !== to ? { ids: [from, to], link: { from, to } } : null
+    }
+    case 'memory.update':
+    case 'memory.delete':
+      return one(str(data.id))
+    default:
+      return null
+  }
 }
 
 /**
@@ -140,16 +173,19 @@ export function describeEvent(
           ]),
           text: str(d.content_preview),
           nodeIds: [id],
+          details: describeFields(d, { ids: [id], total: 1, preview: str(d.content_preview) }),
           memoryType: str(d.type) ?? undefined,
         }
       }
+      const ids = strList(d.ids)
       return {
         ...base,
         kind: 'store',
         label: 'Stored',
         facts: compact([plural(count, 'memory', 'memories'), ms(d.elapsed_ms)]),
         text: null,
-        nodeIds: strList(d.ids),
+        nodeIds: ids,
+        details: describeFields(d, { ids, total: Math.max(count, ids.length) }),
       }
     }
 
@@ -178,7 +214,7 @@ export function describeEvent(
         text: hasQuery ? query : null,
         nodeIds: [],
         recall,
-        details: describeRecall(d),
+        details: describeRecall(d, ids ?? []),
       }
     }
 
@@ -197,6 +233,10 @@ export function describeEvent(
           ]),
           text: null,
           nodeIds: [a, b],
+          details: describeFields(
+            { ...d, relation_type: str(d.relation_type) && relationLabel(str(d.relation_type)!) },
+            { ids: [a, b], labels: ['From', 'To'], total: 2 },
+          ),
         }
       }
       const count = num(d.count) ?? 0
@@ -212,6 +252,10 @@ export function describeEvent(
         ]),
         text: null,
         nodeIds: [],
+        details: describeFields({
+          relation_types: Array.from(new Set(strList(d.relation_types).map(relationLabel))),
+          failed_count: d.failed_count,
+        }),
       }
     }
 
@@ -225,6 +269,18 @@ export function describeEvent(
         facts: compact([str(d.type), fields.length > 0 && fields.join(', ')]),
         text: str(d.content_preview),
         nodeIds: id ? [id] : [],
+        details: describeFields(
+          d,
+          id
+            ? {
+                ids: [id],
+                total: 1,
+                preview: str(d.content_preview),
+                // Not said by an older server: then it may have been.
+                textChanged: !Array.isArray(d.fields) || d.fields.includes('content'),
+              }
+            : undefined,
+        ),
         memoryType: str(d.type) ?? undefined,
       }
     }
@@ -238,8 +294,10 @@ export function describeEvent(
         facts: [plural(count, 'memory', 'memories')],
         text: null,
         // Not selectable: the memory is gone from the store, even though its
-        // node stays in the scene until the next overview load.
+        // node stays in the scene until the next overview load. Its text is still
+        // here too, so the tooltip can say what it was.
         nodeIds: [],
+        details: describeFields(d, str(d.id) ? { ids: [str(d.id)!], total: 1 } : undefined),
       }
     }
 
@@ -254,6 +312,10 @@ export function describeEvent(
         facts: compact([str(d.task_type) ?? str(d.mode) ?? str(d.task)]),
         text: null,
         nodeIds: [],
+        details: describeFields({
+          steps: d.steps,
+          next_scheduled: d.next_scheduled === 'unknown' ? null : d.next_scheduled,
+        }),
       }
     }
 

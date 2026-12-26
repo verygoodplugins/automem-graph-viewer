@@ -78,7 +78,7 @@ export function ExpansionFrontierRing({
 
   useFrame((state) => {
     if (!node) return
-    // Steps back with its memory while a live recall plays.
+    // Steps back with its memory while a live event plays.
     const light = 1 - 0.8 * activity.recede(performance.now(), node.id)
     dashMaterial.opacity = DASH_OPACITY * light
     if (textRef.current) {
