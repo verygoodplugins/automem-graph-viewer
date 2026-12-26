@@ -11,8 +11,9 @@ import * as THREE from 'three'
 
 /**
  * Base material for drei's `Text`. Given as the base, so that the outline (a
- * material of its own) gets it too. Shared: troika derives its own from it and
- * keeps colour and opacity there.
+ * material of its own) gets it too. Colour and opacity are the text's own: troika
+ * derives a material from this one for each text, and this one holds on to every
+ * material derived from it. So text that comes and goes takes a `clone()`.
  */
 export const overlayTextMaterial = new THREE.MeshBasicMaterial({
   transparent: true,
