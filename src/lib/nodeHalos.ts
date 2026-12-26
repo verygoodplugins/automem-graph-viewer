@@ -17,6 +17,11 @@ import * as THREE from 'three'
 const REACH = 1.9
 /** The bit. A small memory gets relatively more, or its halo would be too small to see. */
 const REACH_EXTRA = 2.6
+/**
+ * Below this radius the bit shrinks too. No memory rests there: one that small is
+ * growing in or going away, and its halo has to come and go with it.
+ */
+const FULL_EXTRA_FROM = 0.4
 /** Light right at the edge of the memory, for a strength of 1. */
 const HALO_LIGHT = 0.6
 /** Weaker than this is not worth drawing. */
@@ -31,7 +36,8 @@ const VERTEX_SHADER = /* glsl */ `
   varying vec4 vLight;
   varying float vEdge;
   void main() {
-    float reach = aAt.w * ${REACH.toFixed(2)} + ${REACH_EXTRA.toFixed(2)};
+    float reach = aAt.w * ${REACH.toFixed(2)}
+      + ${REACH_EXTRA.toFixed(2)} * min(1.0, aAt.w / ${FULL_EXTRA_FROM.toFixed(2)});
     vSpot = position.xy;
     vLight = aLight;
     vEdge = aAt.w / reach;
