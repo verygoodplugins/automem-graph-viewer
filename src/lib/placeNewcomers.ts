@@ -56,6 +56,9 @@ const ELBOW_ROOM = 0.6
 // Directions tried around the starting memory, spread evenly over the sphere.
 const DIRECTIONS = 32
 const RELAX_STEPS = 24
+// Who is close enough to push back is looked up once in this many steps. A
+// newcomer moves little in between, and overlaps are settled exactly at the end.
+const LOOKUP_EVERY = 6
 const SEPARATE_STEPS = 12
 // Kept between two memories on top of their collide radii, so that rounding
 // never turns "just touching" into an overlap.
@@ -450,11 +453,13 @@ export function placeNewcomers({
         strain += (t.weight * Math.abs(length - t.rest)) / t.rest
         weights += t.weight
       }
+      const lean =
+        0.8 * (d.x * side.x + d.y * side.y + d.z * side.z) - 0.5 * (strain / weights)
+      // Free space adds at most 1. Looking it up is the slow part, so skip it
+      // for a direction that could not win anyway.
+      if (lean + 1 <= bestScore) continue
       const free = clearance(self, px, py, pz) / room
-      const score =
-        (free < 0 ? free * 4 : free) +
-        0.8 * (d.x * side.x + d.y * side.y + d.z * side.z) -
-        0.5 * (strain / weights)
+      const score = lean + (free < 0 ? free * 4 : free)
       if (score > bestScore) {
         bestScore = score
         best = { x: px, y: py, z: pz }
@@ -517,9 +522,19 @@ export function placeNewcomers({
   }
 
   // --- Relax the newcomers, and nothing else --------------------------------
+  const close: number[][] = newcomers.map(() => [])
   for (let step = 0; step < RELAX_STEPS; step++) {
     const longest = room * 0.5 * (1 - step / RELAX_STEPS)
-    regrid()
+    if (step % LOOKUP_EVERY === 0) {
+      regrid()
+      for (let i = 0; i < count; i++) {
+        const self = first + i
+        close[i] = lookAround(x[self], y[self], z[self]).filter((j) => {
+          const reach = room * 1.25 + r[self] + r[j]
+          return j !== self && norm(x[self] - x[j], y[self] - y[j], z[self] - z[j]) < reach
+        })
+      }
+    }
     for (let i = 0; i < count; i++) {
       const self = first + i
       let mx = 0
@@ -546,8 +561,7 @@ export function placeNewcomers({
         mz *= ease
       }
 
-      for (const j of lookAround(x[self], y[self], z[self])) {
-        if (j === self) continue
+      for (const j of close[i]) {
         const dx = x[self] - x[j]
         const dy = y[self] - y[j]
         const dz = z[self] - z[j]
