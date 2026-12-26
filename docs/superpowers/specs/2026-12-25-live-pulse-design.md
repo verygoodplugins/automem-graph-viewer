@@ -101,8 +101,8 @@ hop), and a hop that reaches more than 150 memories flashes them dimmer.
 | Channel | Means |
 |---|---|
 | Colour | Memory type |
-| Size | Importance relative to the loaded overview, `t` in 0..1 (see below): the node's radius times `0.7 + 0.6 * t`. |
-| Resting brightness | The same `t`, on a squared curve: `0.6 + 1.3 * t^2`. Everyday memories sit below the bloom threshold, important ones clear it. |
+| Size | How many other loaded memories it links to, `PRECEDED_BY` left out (`lib/connectionScale.ts`). |
+| Resting brightness and halo | Importance relative to the loaded overview, `t` in 0..1 (see below): `0.5 * 3.8^(t^0.8)` for the light, `t^2` for the halo. |
 | Flash (white-hot, small swell) | Active right now |
 | Bright pulse (a travelling dot) | Direction of travel along a link |
 | Dimmed | Outside the current search, filter or selection |
@@ -127,6 +127,13 @@ firing when it is stored. Hover, selection, path and arrival highlights are
 interaction states. They never make a node darker than its resting brightness,
 and stacked highlights are capped (`MAX_NODE_GLOW = 6`) so an important,
 selected, firing node does not blow out the bloom.
+
+**Changed 2026-12-26.** Size used to be importance too, at `0.7 + 0.6 * t`. On
+the real store that said the same thing twice and said it weakly: 1,419 of 2,000
+memories share one importance. Links vary far more, so size now shows those. The
+halo used to be left to the bloom pass, which starts at a level of luminance: at
+full importance an amber glowed and a blue, violet, indigo or pink did not. It is
+now drawn in the memory's own colour (`lib/nodeHalos.ts`).
 
 The legend is the written form of this table. If `GraphCanvas` spends brightness
 on anything else, the legend is wrong. Change them together. A dot moves along a

@@ -600,11 +600,10 @@ function Scene({
   const layoutNodesRef = useRef(layoutNodes);
   layoutNodesRef.current = layoutNodes;
 
-  // Live view of whether the sim is still settling. A frame-fly to a freshly
-  // injected off-graph node must KEEP following it: the append-settle moves that
-  // node for ~1–2s after the 600ms fly would otherwise end, leaving the camera
-  // frozen on empty space. navigateToNode reads this each frame to decide when
-  // to stop tracking.
+  // Live view of whether the sim is still settling. A frame-fly must KEEP
+  // following its node while the layout moves it (a fresh overview, a reheat),
+  // or it would leave the camera frozen on empty space. navigateToNode reads
+  // this each frame to decide when to stop tracking.
   const simRef = useRef(isSimulating);
   simRef.current = isSimulating;
 
@@ -990,10 +989,10 @@ function Scene({
       }
 
       // Frame-fly: travel to AND frame the node, then KEEP following it until the
-      // sim settles. Clicking a search result can inject a fresh off-graph node;
-      // the append-settle then pulls it inward for ~1–2s AFTER a one-shot 600ms
-      // fly would end — freezing the camera on empty space with the cluster shoved
-      // into a corner (worse the farther the node seeds from origin). So instead of
+      // sim settles. A layout that is still settling moves the node for ~1–2s
+      // AFTER a one-shot 600ms fly would end — freezing the camera on empty space
+      // with the cluster shoved into a corner. (A memory that joins a settled
+      // layout stays where it is put, and the fly simply ends.) So instead of
       // capturing the endpoint once, we re-read the node's LIVE position each frame,
       // recompute the framed endpoint against it, and keep ticking past the ease
       // until isSimulating goes false (≈3s hard cap as a backstop only).

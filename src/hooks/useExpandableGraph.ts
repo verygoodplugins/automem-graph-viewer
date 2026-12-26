@@ -17,9 +17,10 @@ import {
  * exploration rather than loading the entire 10k–50k corpus at once.
  *
  * Invariants:
- *  - **Append-only.** Existing node indices never move or reorder.
- *    `usePositionInterpolation` keys its Float32 buffers by array index and SNAPS
- *    (not lerps) when the count changes, so any reorder would teleport nodes.
+ *  - **Append-only.** Existing node indices never move or reorder, and the node
+ *    objects of memories that stay are passed through, never copied.
+ *    `useForceLayout` tells an append from a new overview by object identity: a
+ *    copy would lay the whole graph out again.
  *  - **Dedupe by id** for both nodes and edges.
  *  - **reset on snapshot identity change.** A new overview size / filter produces a
  *    new query object → reset. This collapses expansions back to the overview
@@ -285,8 +286,7 @@ function reducer(
       const dropNodes = new Set(last.nodeIds)
       const dropEdges = new Set(last.edgeIds)
       // The dropped nodes are the array tail (just appended), so this filter
-      // removes a suffix — earlier indices are untouched and the interpolation
-      // buffers simply snap to the shorter array.
+      // removes a suffix — earlier indices are untouched and nothing moves.
       const nodes = dropNodes.size ? state.nodes.filter((n) => !dropNodes.has(n.id)) : state.nodes
       // Also drop any edge that touches a removed node: a live `append` may
       // have linked one of them since, and that edge is not in `last.edgeIds`.
