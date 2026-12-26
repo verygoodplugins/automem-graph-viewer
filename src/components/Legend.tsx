@@ -9,10 +9,12 @@ import { TYPE_COLORS } from '@/lib/palette'
  *   colour      memory type
  *   size        importance
  *   brightness  importance (resting) — nothing else
- *   flash       activity, right now (stored, linked, updated, a hop ripple),
- *               or the best results of your own search as they arrive
+ *   flash       activity, right now (stored, linked, updated, recalled, a hop
+ *               ripple), or the best results of your own search as they arrive
  *   bright pulse  the direction something travelled along a link
- *   dim         outside the current search, filter or selection
+ *   lit link    joins the selection, or two memories of a search or recall
+ *   dim         outside the current search, recall, filter or selection (a live
+ *               recall dims the rest only while it plays)
  *
  * If GraphCanvas ever spends brightness on something else, this legend is
  * wrong. Change them together (see the glow constants in GraphCanvas.tsx).
@@ -118,7 +120,7 @@ export function Legend({ open, onToggle }: LegendProps) {
         />
         <Row
           term="Dimmed"
-          detail="Outside the search, filter or selection"
+          detail="Outside the search, recall, filter or selection"
           sample={<span className="block w-2 h-2 rounded-full bg-white/20" />}
         />
       </dl>

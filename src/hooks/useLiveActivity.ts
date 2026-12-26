@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { connectActivityStream, type StreamEvent, type StreamStatus } from '@/api/stream'
 import { fetchGraphNeighbors, getSnapshotCap } from '@/api/client'
-import { activity, LIVE_GROUP } from '@/lib/activity'
+import { activity, BACKDROP_IN_MS, LIVE_GROUP, LIVE_GROUPS, LIVE_RECALL_GROUP } from '@/lib/activity'
 import { currentRelationType, getEdgeStyle } from '@/lib/edgeStyles'
-import { describeEvent, type ActivityItem } from '@/lib/streamEvents'
+import { claimOwnRecall } from '@/lib/ownRecalls'
+import { describeEvent, recallResultIds, type ActivityItem } from '@/lib/streamEvents'
 import type { RawNode } from '@/lib/normalizeNode'
 import type { GraphEdge } from '@/lib/types'
 import type { ExpandableGraph } from './useExpandableGraph'
@@ -13,11 +14,15 @@ import type { ExpandableGraph } from './useExpandableGraph'
  *  (a) ticker rows, and
  *  (b) changes to the scene — a memory appearing the moment it is stored, its
  *      links drawing in once enrichment has made them, a pulse when two
- *      memories in view are linked, a flash when one is updated.
+ *      memories in view are linked, a flash when one is updated, and the
+ *      results of a recall flashing in the order the server returned them while
+ *      the rest of the scene steps back.
  *
  * What it deliberately does NOT do:
- *  - light anything for a RECALL. The server's `memory.recall` event carries no
- *    result ids, so a recall can be listed but not located. No guessing.
+ *  - load what a RECALL returned. Only results already drawn flash. The row says
+ *    how many that is, and opening it offers to load the rest (useOpenRecall).
+ *  - flash a recall late, over the user's own focus, or for the viewer's own
+ *    search. Those are listed only (see `flashRecall`).
  *  - remove a deleted memory. The graph is append-only (index stability), so a
  *    deleted node flashes and stays until the next overview reload.
  *  - refresh an UPDATED memory. It flashes, but keeps the colour, size and text
@@ -67,6 +72,20 @@ const ANCHOR_CANDIDATES = 12
 const MAX_REMOVED = 500
 /** Memories whose enrichment finished while paused, re-wired on resume. */
 const MAX_PAUSED_ENRICHED = 200
+/** The server names this many of a recall's results at most. */
+const MAX_RECALL_IDS = 25
+/** Time between two results of one recall flashing. */
+const RECALL_STEP_MS = 100
+/** The scene starts to step back this long before the first result flashes. */
+const RECALL_LEAD_MS = 250
+/**
+ * How long the results stay lit, with the rest dimmed, after the last one has
+ * flashed. Recalls play one after another and the next starts as this ends: two
+ * at once would read as one.
+ */
+const RECALL_HOLD_MS = 2500
+/** A recall that would have to wait longer than this is listed only. */
+const RECALL_MAX_WAIT_MS = 5000
 
 export interface LiveActivityOptions {
   enabled: boolean
@@ -82,6 +101,12 @@ export interface LiveActivityOptions {
   /** Server-side filters the overview was loaded with; arrivals honour them. */
   minImportance: number
   types: readonly string[]
+  /**
+   * The memories a recall may flash: drawn, and not dimmed by a filter. Null
+   * while the user's own focus (a search, a selection, a path, an opened
+   * recall) has the scene.
+   */
+  recallFlashIds: ReadonlySet<string> | null
 }
 
 export interface LiveActivity {
@@ -608,6 +633,7 @@ export function useLiveActivity({
   snapshotKey,
   minImportance,
   types,
+  recallFlashIds,
 }: LiveActivityOptions): LiveActivity {
   const [status, setStatus] = useState<StreamStatus>('off')
   const [items, setItems] = useState<ActivityItem[]>([])
@@ -622,10 +648,13 @@ export function useLiveActivity({
   if (wiringRef.current === null) wiringRef.current = createLiveWiring(() => latest.current)
   const wiring = wiringRef.current
 
+  const recallFlashIdsRef = useRef(recallFlashIds)
+  recallFlashIdsRef.current = recallFlashIds
+
   const keyRef = useRef(0)
   const itemBufferRef = useRef<ActivityItem[]>([])
   const itemFlushRef = useRef<number | undefined>(undefined)
-  const heldRef = useRef<{ event: StreamEvent; receivedAt: number }[]>([])
+  const heldRef = useRef<{ event: StreamEvent; receivedAt: number; own: boolean }[]>([])
   const heldOverflowRef = useRef(false)
   const pausedEnrichedRef = useRef<Set<string>>(new Set())
 
@@ -666,8 +695,60 @@ export function useLiveActivity({
     [armItemFlush],
   )
 
+  /** What the last recall(s) set flashing. */
+  const recallPlayingRef = useRef<string[]>([])
+
+  /**
+   * Flash the results of a recall that are drawn, in the order returned. All
+   * equally bright (brightness is not rank) and with no dots (nothing travelled
+   * along a link). The rest of the scene steps back meanwhile: a few memories
+   * out of thousands are easy to miss. Called only for a recall that arrives while the scene is
+   * live: a flash means "just now", so one held by a pause or an overview load
+   * is never played later.
+   */
+  const flashRecall = useCallback((event: StreamEvent) => {
+    const { graph: g, snapshotKey: key } = latest.current
+    const drawn = recallFlashIdsRef.current
+    if (key == null || g.source !== key || !drawn) return
+    const ids = recallResultIds(event)?.filter((id) => drawn.has(id)) ?? []
+    if (ids.length === 0) return
+    const now = performance.now()
+    // Its dim comes up while the last one is still held, so the scene does not
+    // brighten in between.
+    const wait = Math.max(0, activity.heldUntil(LIVE_RECALL_GROUP) - BACKDROP_IN_MS - now)
+    if (wait > RECALL_MAX_WAIT_MS) return
+    const lit = ids.map((id, i) => ({
+      id,
+      delayMs: wait + RECALL_LEAD_MS + i * RECALL_STEP_MS,
+    }))
+    const holdMs = RECALL_LEAD_MS + ids.length * RECALL_STEP_MS + RECALL_HOLD_MS
+    activity.openBackdrop(lit, { delayMs: wait, holdMs, group: LIVE_RECALL_GROUP })
+    lit.forEach(({ id, delayMs }) => activity.fireNode(id, { delayMs, group: LIVE_RECALL_GROUP }))
+    // The wait is capped, so only the last few can still be playing or waiting.
+    recallPlayingRef.current =
+      wait > 0 ? [...recallPlayingRef.current.slice(-MAX_RECALL_IDS * 2), ...ids] : ids
+  }, [])
+
+  /** Drop what a recall has staged. Lit memories fade as usual unless `cut` names them. */
+  const stopRecallFlash = useCallback((cut?: (id: string) => boolean) => {
+    activity.cancelGroup(LIVE_RECALL_GROUP, cut)
+    recallPlayingRef.current = cut ? recallPlayingRef.current.filter((id) => !cut(id)) : []
+  }, [])
+
+  // The user took up something else, or a filter took a flashing result out of
+  // the light: what has not started yet does not play. A new set that still
+  // holds every one of them (a memory just arrived) leaves the flash alone.
+  useEffect(() => {
+    if (recallFlashIds && recallPlayingRef.current.every((id) => recallFlashIds.has(id))) return
+    if (recallPlayingRef.current.length === 0) return
+    stopRecallFlash(recallFlashIds ? (id) => !recallFlashIds.has(id) : undefined)
+  }, [recallFlashIds, stopRecallFlash])
+
   const applyToScene = useCallback(
     (event: StreamEvent) => {
+      // Never parked or replayed (see flashRecall), and it must not take a slot
+      // from an event that changes the graph.
+      if (event.type === 'memory.recall') return
       const { graph: g, snapshotKey: key } = latest.current
       const deferred = deferredRef.current
       // Straight through when the graph is current and nothing is parked
@@ -685,6 +766,10 @@ export function useLiveActivity({
   const handleEvent = useCallback(
     (event: StreamEvent) => {
       const receivedAt = Date.now()
+      // Asked now, also when paused: a search is only remembered for seconds.
+      const own =
+        event.type === 'memory.recall' &&
+        claimOwnRecall(str(event.data.query), recallResultIds(event))
       if (latest.current.paused) {
         // Enrichment progress is not held as an event (it is not a row, and a
         // memory replayed later is fetched after its enrichment has finished).
@@ -697,7 +782,7 @@ export function useLiveActivity({
           return
         }
         const queue = heldRef.current
-        queue.push({ event, receivedAt })
+        queue.push({ event, receivedAt, own })
         if (queue.length > MAX_HELD) {
           queue.shift()
           heldOverflowRef.current = true
@@ -705,11 +790,12 @@ export function useLiveActivity({
         setHeld({ count: queue.length, overflow: heldOverflowRef.current })
         return
       }
-      const item = describeEvent(event, keyRef.current++, receivedAt)
+      const item = describeEvent(event, keyRef.current++, receivedAt, own)
       if (item) pushItem(item)
-      applyToScene(event)
+      if (event.type !== 'memory.recall') applyToScene(event)
+      else if (!own) flashRecall(event)
     },
-    [applyToScene, pushItem],
+    [applyToScene, flashRecall, pushItem],
   )
 
   /** Apply what was parked during an overview load, oldest first. */
@@ -729,8 +815,8 @@ export function useLiveActivity({
   // keeps playing.
   useEffect(() => {
     if (!paused) return
-    activity.holdGroup(LIVE_GROUP)
-    return () => activity.releaseGroup(LIVE_GROUP)
+    LIVE_GROUPS.forEach((group) => activity.holdGroup(group))
+    return () => LIVE_GROUPS.forEach((group) => activity.releaseGroup(group))
   }, [paused])
 
   // Resume: run what came due while paused, then replay what was held, in
@@ -746,8 +832,8 @@ export function useLiveActivity({
     if (queue.length > 0) {
       heldOverflowRef.current = false
       setHeld({ count: 0, overflow: false })
-      queue.forEach(({ event, receivedAt }) => {
-        const item = describeEvent(event, keyRef.current++, receivedAt)
+      queue.forEach(({ event, receivedAt, own }) => {
+        const item = describeEvent(event, keyRef.current++, receivedAt, own)
         if (item) pushItem(item)
         applyToScene(event)
       })
@@ -769,7 +855,8 @@ export function useLiveActivity({
   // New overview: whatever was in flight belongs to the outgoing graph.
   useEffect(() => {
     wiring.reset()
-  }, [snapshotKey, wiring])
+    stopRecallFlash()
+  }, [snapshotKey, wiring, stopRecallFlash])
 
   // The reducer has caught up with the overview: apply what was parked
   // (unless paused; then the resume effect above does it).
@@ -800,6 +887,7 @@ export function useLiveActivity({
     return () => {
       handle.close()
       wiring.reset()
+      stopRecallFlash()
       window.clearTimeout(itemFlushRef.current)
       itemFlushRef.current = undefined
       itemBufferRef.current = []
@@ -812,7 +900,7 @@ export function useLiveActivity({
       // under another token) must not open on this one's history.
       setItems([])
     }
-  }, [enabled, handleEvent, wiring])
+  }, [enabled, handleEvent, stopRecallFlash, wiring])
 
   return { status, items, heldCount: held.count, heldOverflow: held.overflow }
 }

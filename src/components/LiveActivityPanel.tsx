@@ -1,7 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLiveActivity } from '@/hooks/useLiveActivity'
 import { usePersistentState } from '@/hooks/usePersistentState'
 import type { ExpandableGraph } from '@/hooks/useExpandableGraph'
+import { activity } from '@/lib/activity'
+import { memoryTitle } from '@/lib/memoryTitle'
+import type { RecallRef } from '@/lib/streamEvents'
 import { ActivityTicker } from './ActivityTicker'
 
 /**
@@ -26,6 +29,12 @@ interface LiveActivityPanelProps {
   /** Memories a ticker row may select: in view and not hidden. */
   selectableIds: ReadonlySet<string>
   onSelectNode: (id: string) => void
+  /** Memories that are drawn and not dimmed: what "in view" counts for a recall. */
+  drawnIds: ReadonlySet<string>
+  /** `drawnIds` while a recall may flash them, null while the user's focus has the scene. */
+  recallFlashIds: ReadonlySet<string> | null
+  openRecall: RecallRef | null
+  onToggleRecall: (recall: RecallRef) => void
 }
 
 export function LiveActivityPanel({
@@ -35,6 +44,10 @@ export function LiveActivityPanel({
   types,
   selectableIds,
   onSelectNode,
+  drawnIds,
+  recallFlashIds,
+  openRecall,
+  onToggleRecall,
 }: LiveActivityPanelProps) {
   // Pause is a "hold on a second" control, so it does not survive a reload.
   const [paused, setPaused] = useState(false)
@@ -43,6 +56,20 @@ export function LiveActivityPanel({
   const [showText, setShowText] = useState(false)
   const [collapsed, setCollapsed] = usePersistentState('automem_live_collapsed', false)
 
+  // The same switch names a recall's results on the graph.
+  useEffect(() => {
+    activity.setTitles(showText)
+    return () => activity.setTitles(false)
+  }, [showText])
+  const contentById = useMemo(
+    () => (showText ? new Map(graph.nodes.map((n) => [n.id, n.content])) : null),
+    [showText, graph.nodes],
+  )
+  const titleOf = (id: string) => {
+    const content = contentById?.get(id)
+    return content && memoryTitle(content)
+  }
+
   const live = useLiveActivity({
     enabled: true,
     paused,
@@ -50,6 +77,7 @@ export function LiveActivityPanel({
     snapshotKey,
     minImportance,
     types,
+    recallFlashIds,
   })
 
   return (
@@ -62,10 +90,14 @@ export function LiveActivityPanel({
       onTogglePaused={() => setPaused((p) => !p)}
       showText={showText}
       onToggleShowText={() => setShowText((v) => !v)}
+      titleOf={titleOf}
       collapsed={collapsed}
       onToggleCollapsed={() => setCollapsed((c) => !c)}
       nodeIds={selectableIds}
       onSelectNode={onSelectNode}
+      drawnIds={drawnIds}
+      openRecall={openRecall}
+      onToggleRecall={onToggleRecall}
     />
   )
 }

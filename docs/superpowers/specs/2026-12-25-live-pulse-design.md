@@ -33,6 +33,7 @@ missing for it to read as something alive:
 
 - Lighting the memories a recall returned. `memory.recall` carries a truncated
   query and a result count, no ids. Needs a backend change (see Follow-ups).
+  Built since: `2026-12-25-live-recalls-design.md`.
 - Removing deleted memories from the scene. The graph is append-only.
 - Replay, gap detection or state reconciliation. The stream has no event ids.
 - A new renderer. WebGPU/TSL and moving the simulation off the main thread are
@@ -187,7 +188,7 @@ help line. The fix is one line on the server (automem#330).
 | `memory.associate`, one end in view | Linked | Fetch the other end and append it beside the one in view, then pulse in the event's direction. If the fetched neighbourhood leaves the link out (the server returns at most 100 neighbours of a hub), the link is drawn from the event. |
 | `memory.associate`, batch with `count: 0` | none | Nothing. |
 | `memory.update` / `memory.delete` | Updated / Deleted | Flash if in view. Deleted nodes stay until the next overview load. |
-| `memory.recall` | Recalled · N results · ms. The query is masked like memory text. A recall with no query says "no query" instead of showing a masked bar. | Nothing. No ids to light. |
+| `memory.recall` | Recalled · N results · ms. The query is masked like memory text. A recall with no query says "no query" instead of showing a masked bar. | Nothing. No ids to light. (Since then the event names its results: see `2026-12-25-live-recalls-design.md`.) |
 | `consolidation.run` | Consolidated · task, or "Consolidation failed" when the event carries `success: false` | Nothing. |
 
 Rules that keep it safe:
@@ -365,7 +366,8 @@ Not verified:
 ## Follow-ups
 
 - Backend: put result ids on `memory.recall` so a recall can light the memories
-  it returned. This is the one change that makes "watch it think" true.
+  it returned. This is the one change that makes "watch it think" true. Done
+  (automem#339, `2026-12-25-live-recalls-design.md`).
 - Backend: yield an initial `: connected` comment on `/stream` so headers go out
   at once (automem#330). Removes the 30 s "Connecting" on a quiet store.
 - Backend: event ids plus a small replay buffer on `/stream`.

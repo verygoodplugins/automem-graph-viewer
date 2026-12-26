@@ -15,6 +15,7 @@
  */
 
 import {
+  Suspense,
   useRef,
   useMemo,
   useState,
@@ -52,6 +53,7 @@ import {
 } from "../hooks/useClusterDetection";
 import { ClusterBoundaries } from "./ClusterBoundaries";
 import { ClusterLabels } from "./ClusterLabels";
+import { RecallTitles } from "./RecallTitles";
 
 interface NodeFocusState {
   depth: number;
@@ -77,7 +79,7 @@ const SELECTION_DEFAULT_OPACITY = 0.15;
 // Size follows the same scale (importanceSizeFactor).
 //
 // Anything brighter than that is either transient ACTIVITY from the bus in
-// lib/activity.ts (a click's ripple, a found path, a live store/link) or an
+// lib/activity.ts (a click's ripple, a found path, a live store/link/recall) or an
 // interaction highlight that lasts as long as the interaction does (hover,
 // selection, path, search spotlight, arrival). Hue never decides what glows,
 // and there is no ambient "recent" shimmer — recency is shown by the node
@@ -100,6 +102,18 @@ const FIRE_SWELL = 0.35;
 const MAX_NODE_GLOW = 6;
 // Path / tag-filter dimming, relative to RESTING_BRIGHTNESS_FLOOR.
 const DIMMED_BRIGHTNESS = RESTING_BRIGHTNESS_FLOOR * 0.5;
+// A live recall holds the scene for a moment (the backdrop in lib/activity.ts):
+// its memories stay as bright as search matches, and everything else goes down
+// to this share of its light, links included.
+const SPOTLIT_BRIGHTNESS = 2.0;
+const BACKDROP_NODE_LIGHT = 0.18;
+const BACKDROP_EDGE_LIGHT = 0.2;
+const LIT_SWELL = 0.3;
+// Links between two memories of that recall, drawn again on top as light.
+const MAX_LIT_LINKS = 400;
+const LIT_LINK_GLOW = 2;
+const LIT_LINK_WHITEN = 0.15;
+const LIT_LINK_RENDER_ORDER = 4;
 
 // Curved edges: tessellate each link into a shallow arc instead of a straight
 // segment, and modulate brightness by relationship strength. EDGE_SEGMENTS sub-
@@ -120,7 +134,7 @@ import { matchesSearch } from "../lib/searchMatch";
 import { getDefaultHandBridgeUrl } from "../lib/handBridge";
 import { ActivityPulses } from "./ActivityPulses";
 import { edgeControlPoint, edgePairKey } from "../lib/edgeArc";
-import { activity } from "../lib/activity";
+import { activity, type Backdrop } from "../lib/activity";
 import {
   importanceSizeFactor,
   relativeImportance,
@@ -188,15 +202,18 @@ interface GraphCanvasProps {
   // Type refinement from the search sidebar's pills — the graph spotlight
   // follows it so narrowing the list narrows the scene too.
   searchTypeFilter?: Set<string>;
-  // The search results to light, once the server has answered: already
-  // narrowed by the parent to what is drawn and to the list's type pills.
-  // Null while there is no answer (loading or failed); the spotlight then
-  // falls back to loaded memories whose text contains the term.
-  searchSpotlightIds?: Set<string> | null;
+  // The memories to light: a search's results once the server has answered, or
+  // those of a recall opened from the ticker. Already narrowed by the parent to
+  // what is drawn and to the list's type pills. Null when there are none, or
+  // while a search has no answer (loading or failed); a search then falls back
+  // to loaded memories whose text contains the term.
+  spotlightIds?: Set<string> | null;
   // Keep the scene dimmed although nothing is lit: a search is loading (so the
   // scene does not blink bright between one term's results and the next), or
   // the list's type pills leave none of the drawn results.
   searchDimHold?: boolean;
+  // `spotlightIds` are an opened recall's: name them all, not just the nearest.
+  recallOpen?: boolean;
   onReheatReady?: (reheat: () => void) => void;
   onResetViewReady?: (resetView: () => void) => void;
   // Hands the parent the simulated nodes, which carry the live x/y/z. Called
@@ -249,8 +266,9 @@ export function GraphCanvas({
   importanceScale,
   frontierCount = 0,
   searchTypeFilter,
-  searchSpotlightIds,
+  spotlightIds,
   searchDimHold,
+  recallOpen,
   onReheatReady,
   onResetViewReady,
   onLayoutNodesChange,
@@ -398,8 +416,9 @@ export function GraphCanvas({
           importanceScale={importanceScale}
           frontierCount={frontierCount}
           searchTypeFilter={searchTypeFilter}
-          searchSpotlightIds={searchSpotlightIds}
+          spotlightIds={spotlightIds}
           searchDimHold={searchDimHold}
+          recallOpen={recallOpen}
           onReheatReady={onReheatReady}
           onResetViewReady={onResetViewReady}
           onCameraStateChange={setCameraState}
@@ -489,8 +508,9 @@ function Scene({
   importanceScale,
   frontierCount = 0,
   searchTypeFilter,
-  searchSpotlightIds,
+  spotlightIds,
   searchDimHold = false,
+  recallOpen = false,
   onReheatReady,
   onResetViewReady,
   onCameraStateChange,
@@ -1146,15 +1166,16 @@ function Scene({
     [layoutNodes],
   );
 
-  // The search spotlight. Once the server has answered it is exactly its
-  // results (a match by meaning need not contain the words, and a memory that
-  // merely contains them is not a result). Until then, and if the search
-  // fails, it is the loaded memories whose text contains the term, narrowed
-  // by the list's type pills.
+  // The spotlight. For an opened recall it is that recall's results. For a
+  // search, once the server has answered, it is exactly its results (a match
+  // by meaning need not contain the words, and a memory that merely contains
+  // them is not a result). Until then, and if the search fails, it is the
+  // loaded memories whose text contains the term, narrowed by the list's type
+  // pills.
   const searchLower = searchTerm.trim().toLowerCase();
   const matchingIds = useMemo(() => {
+    if (spotlightIds) return spotlightIds;
     if (!searchLower) return new Set<string>();
-    if (searchSpotlightIds) return searchSpotlightIds;
     const typeGate = searchTypeFilter && searchTypeFilter.size > 0 ? searchTypeFilter : null;
     return new Set(
       layoutNodes
@@ -1163,11 +1184,12 @@ function Scene({
         )
         .map((n) => n.id),
     );
-  }, [layoutNodes, searchLower, searchTypeFilter, searchSpotlightIds]);
+  }, [layoutNodes, searchLower, searchTypeFilter, spotlightIds]);
 
-  // Spotlight is active only in the "results view": a search is running, it has
-  // matches, and NO node is selected. When a node is selected we hand the scene
-  // over to selection-focus dimming instead (one clean switch, no double-dim).
+  // Spotlight is active only in the "results view": a search or an opened recall
+  // has something to light, and NO node is selected. When a node is selected we
+  // hand the scene over to selection-focus dimming instead (one clean switch, no
+  // double-dim).
   // `searchDimHold` keeps the dim with nothing to light (see the prop).
   const spotlightActive =
     !selectedNode && (matchingIds.size > 0 || (searchDimHold && !!searchLower));
@@ -1610,7 +1632,6 @@ function Scene({
           timeTravelVisibleNodes={timeTravelVisibleNodes}
           tagFilteredNodeIds={tagFilteredNodeIds}
           hasTagFilter={hasTagFilter}
-          searchTerm={searchTerm}
           searchMatchingIds={matchingIds}
           spotlightActive={spotlightActive}
         />
@@ -1629,7 +1650,6 @@ function Scene({
           animatedPositions={animPositions}
           selectedNode={selectedNode}
           hoveredNode={hoveredNode}
-          searchTerm={searchTerm}
           matchingIds={matchingIds}
           spotlightActive={spotlightActive}
           connectedIds={connectedIds}
@@ -1700,13 +1720,31 @@ function Scene({
             nodes={layoutNodes}
             selectedNode={selectedNode}
             hoveredNode={hoveredNode}
-            searchTerm={searchTerm}
             labelFadeDistance={displayConfig.labelFadeDistance}
             matchingIds={matchingIds}
+            recallOpen={recallOpen && spotlightActive}
             isShown={isShown}
             animatedPositions={animPositions}
             nodeIdToIdx={nodeIdToIdx}
           />
+        )}
+        {displayConfig.showLabels && (
+          // Its font may still be loading. The scene does not wait for it.
+          <Suspense fallback={null}>
+            <RecallTitles
+              nodes={layoutNodes}
+              pinnedIds={recallOpen && spotlightActive ? matchingIds : null}
+              labelledIds={[selectedNode?.id, hoveredNode?.id]}
+              isShown={isShown}
+              radiusOf={(node) =>
+                node.radius *
+                importanceSizeFactor(relativeImportance(node.importance, importanceScale)) *
+                displayConfig.nodeSizeScale
+              }
+              animatedPositions={animPositions}
+              nodeIdToIdx={nodeIdToIdx}
+            />
+          </Suspense>
         )}
       </group>
 
@@ -1744,11 +1782,150 @@ interface BatchedEdgesProps {
   timeTravelVisibleNodes?: Set<string>;
   tagFilteredNodeIds?: Set<string>;
   hasTagFilter?: boolean;
-  searchTerm?: string;
   searchMatchingIds?: Set<string>;
   // The search spotlight owns the scene (results view). Off while a memory is
   // selected: the selection's own dimming must not be applied on top of it.
   spotlightActive?: boolean;
+}
+
+/** An edge that is on screen. Its place in the list is its slot in the buffers. */
+interface DrawnEdge {
+  srcIdx: number;
+  tgtIdx: number;
+  edge: GraphEdge;
+}
+
+interface LitLink {
+  slot: number;
+  source: string;
+  target: string;
+  rgb: [number, number, number];
+}
+
+/**
+ * The links between memories of a live recall, lit while the rest of the scene
+ * steps back. They glow in place, with nothing travelling along them: they say
+ * that two of the results are linked, not that the recall went that way.
+ *
+ * Positions are copied from the edge buffer, so a lit link is always a drawn one
+ * (toggles, time travel and the tag filter included) and lies on its curve.
+ */
+function useLitLinks() {
+  const { geometry, material } = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const size = MAX_LIT_LINKS * EDGE_VERTS * 3;
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(size), 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(size), 3));
+    geo.setDrawRange(0, 0);
+    const mat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    return { geometry: geo, material: mat };
+  }, []);
+
+  useEffect(
+    () => () => {
+      geometry.dispose();
+      material.dispose();
+    },
+    [geometry, material],
+  );
+
+  // Which links each recall lights. Looked up again only when its memories or
+  // the drawn edges change, not per frame. Weak, so a recall that is over takes
+  // its links with it however long the next ones keep coming.
+  const found = useRef(new WeakMap<Backdrop, { litAt: Backdrop["litAt"]; links: LitLink[] }>());
+  const foundIn = useRef<DrawnEdge[] | null>(null);
+
+  const update = useCallback(
+    (drawn: DrawnEdge[], edgePositions: Float32Array, linkOpacity: number) => {
+      const { backdrops } = activity;
+      if (backdrops.length === 0 || linkOpacity <= 0) {
+        if (geometry.drawRange.count !== 0) geometry.setDrawRange(0, 0);
+        return;
+      }
+      if (foundIn.current !== drawn) {
+        foundIn.current = drawn;
+        found.current = new WeakMap();
+      }
+      const now = performance.now();
+      const posAttr = geometry.getAttribute("position") as THREE.BufferAttribute;
+      const colorAttr = geometry.getAttribute("color") as THREE.BufferAttribute;
+      const pos = posAttr.array as Float32Array;
+      const col = colorAttr.array as Float32Array;
+      const block = EDGE_VERTS * 3;
+      let n = 0;
+      for (const backdrop of backdrops) {
+        let entry = found.current.get(backdrop);
+        if (!entry || entry.litAt !== backdrop.litAt) {
+          entry = { litAt: backdrop.litAt, links: linksBetween(backdrop.litAt, drawn) };
+          found.current.set(backdrop, entry);
+        }
+        for (const link of entry.links) {
+          if (n >= MAX_LIT_LINKS) break;
+          // Lit once both of its ends are.
+          const level =
+            linkOpacity *
+            Math.min(
+              activity.litIn(backdrop, link.source, now),
+              activity.litIn(backdrop, link.target, now),
+            );
+          if (level <= 0) continue;
+          const from = link.slot * block;
+          pos.set(edgePositions.subarray(from, from + block), n * block);
+          for (let v = 0; v < EDGE_VERTS; v++) {
+            col[n * block + v * 3] = link.rgb[0] * level;
+            col[n * block + v * 3 + 1] = link.rgb[1] * level;
+            col[n * block + v * 3 + 2] = link.rgb[2] * level;
+          }
+          n++;
+        }
+      }
+      if (n > 0) {
+        for (const attr of [posAttr, colorAttr]) {
+          attr.clearUpdateRanges();
+          attr.addUpdateRange(0, n * block);
+          attr.needsUpdate = true;
+        }
+      }
+      geometry.setDrawRange(0, n * EDGE_VERTS);
+    },
+    [geometry],
+  );
+
+  return { geometry, material, update };
+}
+
+/** One link per pair: two memories can be joined by several, on the same curve. */
+function linksBetween(ids: ReadonlyMap<string, number>, drawn: DrawnEdge[]): LitLink[] {
+  const best = new Map<string, { weight: number; slot: number }>();
+  drawn.forEach(({ edge }, slot) => {
+    if (edge.source === edge.target || !ids.has(edge.source) || !ids.has(edge.target)) return;
+    const key =
+      edge.source < edge.target
+        ? edgePairKey(edge.source, edge.target)
+        : edgePairKey(edge.target, edge.source);
+    const weight = getEdgeStyle(edge.type).opacity * (0.5 + (edge.strength ?? 0.5));
+    const known = best.get(key);
+    if (!known || weight > known.weight) best.set(key, { weight, slot });
+  });
+  const white = new THREE.Color(1, 1, 1);
+  return Array.from(best.values(), ({ slot }) => {
+    const { edge } = drawn[slot];
+    const color = new THREE.Color(getEdgeStyle(edge.type).color)
+      .lerp(white, LIT_LINK_WHITEN)
+      .multiplyScalar(LIT_LINK_GLOW);
+    return {
+      slot,
+      source: edge.source,
+      target: edge.target,
+      rgb: [color.r, color.g, color.b],
+    };
+  });
 }
 
 function BatchedEdges({
@@ -1765,11 +1942,11 @@ function BatchedEdges({
   timeTravelVisibleNodes,
   tagFilteredNodeIds,
   hasTagFilter = false,
-  searchTerm,
   searchMatchingIds,
   spotlightActive = false,
 }: BatchedEdgesProps) {
   const lineRef = useRef<THREE.LineSegments>(null);
+  const litLinks = useLitLinks();
 
   // Max possible edges (stable across selection changes)
   const maxEdges = edges.length;
@@ -1790,7 +1967,7 @@ function BatchedEdges({
 
   // Compute visible edges, their colors, and source/target node indices
   const { edgeIndices, visibleCount } = useMemo(() => {
-    const edgeIndices: { srcIdx: number; tgtIdx: number }[] = [];
+    const edgeIndices: DrawnEdge[] = [];
     const colorBuf = colorBufferRef.current;
     let visibleCount = 0;
 
@@ -1823,7 +2000,7 @@ function BatchedEdges({
 
       const slotIdx = visibleCount;
       visibleCount++;
-      edgeIndices.push({ srcIdx, tgtIdx });
+      edgeIndices.push({ srcIdx, tgtIdx, edge });
 
       const edgeKey1 = `${edge.source}-${edge.target}`;
       const edgeKey2 = `${edge.target}-${edge.source}`;
@@ -1849,7 +2026,6 @@ function BatchedEdges({
 
       const isSearchRelevant =
         spotlightActive &&
-        searchTerm &&
         searchMatchingIds &&
         searchMatchingIds.has(edge.source) &&
         searchMatchingIds.has(edge.target);
@@ -1858,8 +2034,6 @@ function BatchedEdges({
       // recede into the web. Special states (path/highlight/search) override it.
       const strength = typeof edge.strength === "number" ? edge.strength : 0.5;
       const strengthBoost = 0.45 + 0.9 * Math.max(0, Math.min(1, strength));
-
-      const spotlightOn = spotlightActive && !!searchTerm;
 
       let alpha = style.opacity * linkOpacity * focusOpacity * strengthBoost;
       if (isInPath) {
@@ -1873,7 +2047,7 @@ function BatchedEdges({
         alpha = 0.9 * Math.min(1, style.opacity / 0.6);
       } else if (isSearchRelevant) {
         alpha = Math.min(1, alpha * 2.0);
-      } else if (spotlightOn) {
+      } else if (spotlightActive) {
         // Results view: the ~7k-edge web recedes with the non-matching nodes
         // so the spotlighted matches own the scene.
         alpha *= 0.3;
@@ -1905,7 +2079,6 @@ function BatchedEdges({
     timeTravelVisibleNodes,
     tagFilteredNodeIds,
     hasTagFilter,
-    searchTerm,
     searchMatchingIds,
     spotlightActive,
   ]);
@@ -1956,8 +2129,17 @@ function BatchedEdges({
     if (visibleCount === 0 || ap.length === 0) {
       lineRef.current.geometry.setDrawRange(0, 0);
       lineRef.current.geometry.computeBoundingSphere();
+      litLinks.update(edgeIndices, posBufferRef.current, 0);
       return;
     }
+
+    // A live recall: the web steps back with the memories. The material's color
+    // multiplies the vertex colors, so this costs no upload. Not on top of the
+    // spotlight's own dimming, which has already done it.
+    const receded = spotlightActive ? 0 : activity.recede(performance.now());
+    (lineRef.current.material as THREE.LineBasicMaterial).color.setScalar(
+      1 - (1 - BACKDROP_EDGE_LIGHT) * receded,
+    );
 
     const posBuf = posBufferRef.current;
     const arc = arcPtsRef.current;
@@ -2024,19 +2206,28 @@ function BatchedEdges({
     }
     geometry.setDrawRange(0, visibleCount * EDGE_VERTS);
     geometry.computeBoundingSphere();
+    litLinks.update(edgeIndices, posBuf, spotlightActive ? 0 : linkOpacity);
   });
 
   if (maxEdges === 0) return null;
 
   return (
-    <lineSegments ref={lineRef}>
-      <bufferGeometry />
-      <lineBasicMaterial
-        vertexColors
-        transparent
-        opacity={linkOpacity}
+    <>
+      <lineSegments ref={lineRef}>
+        <bufferGeometry />
+        <lineBasicMaterial
+          vertexColors
+          transparent
+          opacity={linkOpacity}
+        />
+      </lineSegments>
+      <lineSegments
+        geometry={litLinks.geometry}
+        material={litLinks.material}
+        frustumCulled={false}
+        renderOrder={LIT_LINK_RENDER_ORDER}
       />
-    </lineSegments>
+    </>
   );
 }
 
@@ -2053,7 +2244,6 @@ interface InstancedNodesProps {
   animatedPositions: React.MutableRefObject<Float32Array>;
   selectedNode: GraphNode | null;
   hoveredNode: GraphNode | null;
-  searchTerm: string;
   matchingIds: Set<string>;
   spotlightActive: boolean;
   connectedIds: Set<string>;
@@ -2081,7 +2271,6 @@ function InstancedNodes({
   animatedPositions,
   selectedNode,
   hoveredNode,
-  searchTerm,
   matchingIds,
   spotlightActive,
   connectedIds,
@@ -2397,11 +2586,13 @@ function InstancedNodes({
     const frameNow = performance.now();
     const activityLive = !activity.nodesIdle;
     const reducedMotion = activity.reducedMotion;
+    // A live recall holds the scene. Not under the spotlight, which dims it already.
+    const backdropUp = !spotlightActive && activity.backdrops.length > 0;
 
     nodes.forEach((node, i) => {
       const isSelected = selectedNode?.id === node.id;
       const isHovered = hoveredNode?.id === node.id;
-      const isSearchMatch = !!searchTerm && matchingIds.has(node.id);
+      const isSearchMatch = matchingIds.has(node.id);
       // Detail view: a search match that isn't the selection or one of its
       // neighbors. Keep it faintly accent-lit so results aren't lost behind the
       // selection-focus dimming.
@@ -2541,6 +2732,12 @@ function InstancedNodes({
         finalScale *= 1 + FIRE_SWELL * fire;
       }
 
+      // A live recall: one of its results stays lit, anything else steps back.
+      const lit = backdropUp ? activity.litLevel(node.id, frameNow) : 0;
+      if (lit > 0 && !reducedMotion) {
+        finalScale *= 1 + LIT_SWELL * lit;
+      }
+
       // Keep off-focus search matches readable as markers (not specks) in detail view.
       if (isOffFocusMatch) {
         finalScale = Math.max(finalScale, newScale * 1.1);
@@ -2583,6 +2780,9 @@ function InstancedNodes({
         tempColor.set(node.color);
       }
 
+      const resting = restingBrightness(relImportance);
+      const ownLight = resting + (Math.max(SPOTLIT_BRIGHTNESS, resting) - resting) * lit;
+
       if (isDimmed && !isInPath) {
         if (spotlightActive && !matchingIds.has(node.id)) {
           // Results view: non-matches recede INTO the near-black void — keep
@@ -2606,20 +2806,28 @@ function InstancedNodes({
         // Brighten selected/hovered/path/match nodes. Spotlight matches get an
         // extra push so they cross the bloom threshold and visibly glow.
         let brightenFactor = isInPath ? 1.3 : 1.2;
-        if (spotlightActive && isSearchMatch) brightenFactor = 2.0;
-        // Never below the node's own resting light: hovering or selecting an
-        // important memory must not make it dimmer.
-        tempColor.multiplyScalar(
-          Math.max(brightenFactor, restingBrightness(relImportance)),
-        );
+        if (spotlightActive && isSearchMatch) brightenFactor = SPOTLIT_BRIGHTNESS;
+        // Never below the node's own light, resting or lit by a recall: hovering
+        // or selecting a memory must not make it dimmer.
+        tempColor.multiplyScalar(Math.max(brightenFactor, ownLight));
       } else {
         // Resting light = importance, nothing else (see the glow grammar note
         // at the top of this file).
-        tempColor.multiplyScalar(restingBrightness(relImportance));
+        tempColor.multiplyScalar(ownLight);
       }
       // Apply focus mode opacity (but don't dim path nodes)
       if (!isInPath) {
-        tempColor.multiplyScalar(focusOpacity);
+        let light = focusOpacity;
+        if (backdropUp && !isHovered) {
+          // Something happening to a memory right now (stored, linked) shows
+          // through the dim of a recall it is not part of.
+          const alive = Math.min(1, Math.max(fire, arrivalGlow - 1));
+          const receded = activity.recede(frameNow, node.id) * (1 - alive);
+          // The darker of the two, not both: the selection taking over from a
+          // recall must not black the scene out on the way.
+          light = Math.min(light, 1 - (1 - BACKDROP_NODE_LIGHT) * receded);
+        }
+        tempColor.multiplyScalar(light);
       }
       // Detail view: lift off-focus search matches back toward the accent so they
       // stay visible markers instead of sinking into the selection-focus dim.
@@ -2687,10 +2895,10 @@ interface LODLabelsProps {
   nodes: SimulationNode[];
   selectedNode: GraphNode | null;
   hoveredNode: GraphNode | null;
-  searchTerm: string;
   matchingIds: Set<string>;
   isShown: (id: string) => boolean;
   labelFadeDistance?: number;
+  recallOpen: boolean;
   animatedPositions: React.MutableRefObject<Float32Array>;
   nodeIdToIdx: Map<string, number>;
 }
@@ -2699,10 +2907,10 @@ function LODLabels({
   nodes,
   selectedNode,
   hoveredNode,
-  searchTerm,
   matchingIds,
   isShown,
   labelFadeDistance = LABEL_DISTANCE_THRESHOLD,
+  recallOpen,
   animatedPositions,
   nodeIdToIdx,
 }: LODLabelsProps) {
@@ -2714,6 +2922,9 @@ function LODLabels({
   useFrame(() => {
     const cameraPos = camera.position;
     const ap = animatedPositions.current;
+    // While a recall's results are named (RecallTitles), no others.
+    const titled =
+      activity.titles && (recallOpen || activity.recede(performance.now()) > 0);
 
     const priorityNodes: SimulationNode[] = [];
     const nearbyNodes: { node: SimulationNode; distance: number }[] = [];
@@ -2723,12 +2934,13 @@ function LODLabels({
 
       const isSelected = selectedNode?.id === node.id;
       const isHovered = hoveredNode?.id === node.id;
-      const isSearchMatch = !!searchTerm && matchingIds.has(node.id);
+      const isSearchMatch = matchingIds.has(node.id);
 
       if (isSelected || isHovered) {
         priorityNodes.push(node);
         return;
       }
+      if (titled) return;
 
       const px = ap.length > i * 3 ? ap[i * 3] : (node.x ?? 0);
       const py = ap.length > i * 3 + 1 ? ap[i * 3 + 1] : (node.y ?? 0);

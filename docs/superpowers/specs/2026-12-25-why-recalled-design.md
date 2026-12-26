@@ -19,7 +19,7 @@ Goals:
 - Nothing on screen claims more than the response proves.
 
 Non-goals: changing what `/recall` is asked for, explaining a recall made by an
-agent (`memory.recall` stream events still carry no ids, automem#336), ranking
+agent (`memory.recall` stream events carry no scores), ranking
 or re-scoring on the client.
 
 Anti-goal: a chart that looks precise and is wrong. A bar built on assumed

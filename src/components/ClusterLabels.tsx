@@ -1,6 +1,8 @@
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
+import { useFrame } from "@react-three/fiber";
 import { Text, Billboard } from "@react-three/drei";
 import type { Group } from "three";
+import { activity } from "../lib/activity";
 import type { Cluster } from "../hooks/useClusterDetection";
 
 interface ClusterLabelsProps {
@@ -55,7 +57,7 @@ function ClusterLabel({
           outlineColor="#000000"
           fillOpacity={titleOpacity}
           maxWidth={60}
-          userData={{ cluster }}
+          userData={{ cluster, opacity: titleOpacity }}
         >
           {cluster.label}
         </Text>
@@ -68,7 +70,7 @@ function ClusterLabel({
           outlineWidth={0.1}
           outlineColor="#000000"
           fillOpacity={subtitleOpacity}
-          userData={{ cluster }}
+          userData={{ cluster, opacity: subtitleOpacity }}
         >
           {cluster.memberCount} grouped
           {cluster.taggedCount > cluster.memberCount
@@ -90,6 +92,18 @@ export function ClusterLabels({
   hoveredClusterId,
   pointedClusterId,
 }: ClusterLabelsProps) {
+  // They step back with the rest of the scene while a live recall plays.
+  const faded = useRef(1);
+  useFrame(() => {
+    const fade = 1 - 0.8 * activity.recede(performance.now());
+    if (fade === 1 && faded.current === 1) return;
+    faded.current = fade;
+    groupRef.current?.traverse((o) => {
+      if (o.userData.opacity === undefined) return;
+      Object.assign(o, { fillOpacity: o.userData.opacity * fade, outlineOpacity: fade });
+    });
+  });
+
   if (!visible || clusters.length === 0) return null;
 
   const anyHovered = hoveredClusterId != null;

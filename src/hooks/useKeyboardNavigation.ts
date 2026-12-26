@@ -220,7 +220,7 @@ export function useKeyboardNavigation({
 
         // Selection
         Escape: {
-          description: 'Deselect / Cancel pathfinding',
+          description: 'Deselect / Cancel pathfinding / Close recall',
           action: () => {
             // If pathfinding is in progress, cancel it first
             if (isPathSelecting) {
@@ -301,7 +301,7 @@ export function useKeyboardNavigation({
       { key: '[', description: 'Previous node' },
       { key: 'Cmd+[', description: 'Back in selection history' },
       { key: 'Cmd+]', description: 'Forward in selection history' },
-      { key: 'Esc', description: 'Deselect / Cancel pathfinding' },
+      { key: 'Esc', description: 'Deselect / Cancel pathfinding / Close recall' },
       { key: 'P', description: 'Find path from selected node' },
       { key: 'R', description: 'Reheat simulation' },
       { key: 'Shift+R', description: 'Reset view' },
