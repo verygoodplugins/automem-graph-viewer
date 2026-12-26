@@ -70,14 +70,15 @@ const SELECTION_DEFAULT_OPACITY = 0.15;
 // The node material renders `emissive * vColor`, so a brighter per-instance
 // color = a brighter core = more bloom. Resting brightness is a function of
 // importance alone (restingBrightness in lib/importanceScale): an everyday
-// memory sits matte and BELOW the bloom threshold (hue without glow), and only
-// the most important ones reach it. The threshold is on luminance, so the darker
-// hues get some white towards the top (haloTint) and all of them glow alike.
+// memory sits matte and BELOW the bloom threshold (hue without glow). The most
+// important ones have a halo (restingHalo), and so does what a search or a recall
+// found. It is drawn, in the memory's own colour, and not left to the bloom:
+// that starts at a level of luminance, so the hue would decide (lib/nodeHalos).
 //
 // "Importance" here is RELATIVE to the loaded overview: a real store's overview
 // is its top slice, 2,000 memories all between 0.90 and 1.00, and the raw value
 // would paint every one of them the same. Bottom of the loaded range -> 0.5x,
-// 0.2 -> ~0.76x, middle -> ~1.2x, top -> 2.3x.
+// 0.2 -> ~0.72x, middle -> ~1.08x, top -> 1.9x.
 // Size says something else: how connected a memory is (lib/connectionScale).
 //
 // Anything brighter than that is either transient ACTIVITY from the bus in
@@ -99,7 +100,7 @@ const DIMMED_BRIGHTNESS = RESTING_BRIGHTNESS_FLOOR * 0.5;
 // A live recall holds the scene for a moment (the backdrop in lib/activity.ts):
 // its memories stay as bright as search matches, and everything else goes down
 // to this share of its light, links included.
-const SPOTLIT_BRIGHTNESS = 2.6;
+const SPOTLIT_BRIGHTNESS = 2.0;
 const BACKDROP_NODE_LIGHT = 0.18;
 const BACKDROP_EDGE_LIGHT = 0.2;
 const LIT_SWELL = 0.3;
@@ -134,12 +135,13 @@ import { EDGE_SEGMENTS, edgePairKey, writeEdgeArc } from "../lib/edgeArc";
 import { activity, BIRTH_MS, linkKey, MAX_TRACES, type Backdrop } from "../lib/activity";
 import {
   RESTING_BRIGHTNESS_FLOOR,
-  haloTint,
   relativeImportance,
   restingBrightness,
+  restingHalo,
   type ImportanceRange,
 } from "../lib/importanceScale";
 import { drawnRadius, type ConnectionScale } from "../lib/connectionScale";
+import { NodeHalos } from "../lib/nodeHalos";
 import { SELECTION_RING, type LabelBoxes } from "../lib/overlayLabels";
 import { MiniMap } from "./MiniMap";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
@@ -2552,23 +2554,10 @@ function InstancedNodes({
     [nodes, connectionScale],
   );
 
-  // The white each memory's hue needs to glow like any other (see haloTint).
-  const haloTints = useMemo(() => {
-    const byColor = new Map<string, number>();
-    const c = new THREE.Color();
-    return Float32Array.from(nodes, ({ color }) => {
-      let tint = byColor.get(color);
-      if (tint === undefined) {
-        c.set(color);
-        tint = haloTint(0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b);
-        byColor.set(color, tint);
-      }
-      return tint;
-    });
-  }, [nodes]);
-
   // Animation state - recreate when node count changes
   const nodeCount = nodes.length;
+  const halos = useMemo(() => new NodeHalos(nodeCount), [nodeCount]);
+  useEffect(() => () => halos.dispose(), [halos]);
   const scalesRef = useRef<Float32Array>(new Float32Array(0));
   const targetScalesRef = useRef<Float32Array>(new Float32Array(0));
 
@@ -2631,6 +2620,7 @@ function InstancedNodes({
     const birthsPending = activity.birthsPending;
     // Something holds the scene: a live recall, or an expansion playing.
     const backdropUp = activity.backdrops.length > 0;
+    halos.begin();
 
     nodes.forEach((node, i) => {
       const isSelected = selectedNode?.id === node.id;
@@ -2840,13 +2830,12 @@ function InstancedNodes({
       // A memory the backdrop lights stands out whatever else dims it: it is what
       // the scene stepped back for.
       if (lit > 0) light += (Math.max(SPOTLIT_BRIGHTNESS, resting) - light) * lit;
-      // The white its hue needs to glow, as far as it is up to glowing: with its
-      // importance, or because a search or a recall found it. It goes when the
-      // memory is dimmed. Those on a path have the path's colour, not their own.
+      // The halo goes with the light: dimmed along with the memory, and not there
+      // for one on a path, which has the path's colour and not its own.
       if (!isInPath) {
         const found = spotlightActive && isSearchMatch ? 1 : lit;
-        const glow = Math.max(relative * relative, found) * Math.min(1, light / resting);
-        tempColor.lerp(fireWhite, haloTints[i] * glow);
+        const strength = Math.max(restingHalo(relative), found) * Math.min(1, light / resting);
+        halos.add(tempPosition, size, tempColor, strength);
       }
       tempColor.multiplyScalar(light);
       // Detail view: lift off-focus search matches back toward the accent so they
@@ -2876,6 +2865,7 @@ function InstancedNodes({
       mesh.setColorAt(i, tempColor);
     });
 
+    halos.end();
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     // three computes this once and keeps it for raycasts. The nodes keep moving,
@@ -2896,13 +2886,16 @@ function InstancedNodes({
   if (nodeCount === 0) return null;
 
   return (
-    <instancedMesh
-      key={`nodes-${nodeCount}`}
-      ref={meshRef}
-      args={[geometry, material, nodeCount]}
-      // The graph is nearly always in view, and culling would rebuild the
-      // bounding sphere on every frame.
-      frustumCulled={false}
-    />
+    <>
+      <instancedMesh
+        key={`nodes-${nodeCount}`}
+        ref={meshRef}
+        args={[geometry, material, nodeCount]}
+        // The graph is nearly always in view, and culling would rebuild the
+        // bounding sphere on every frame.
+        frustumCulled={false}
+      />
+      <primitive object={halos.mesh} />
+    </>
   );
 }
