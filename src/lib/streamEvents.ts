@@ -1,5 +1,6 @@
 import type { StreamEvent } from '@/api/stream'
 import { currentRelationType } from '@/lib/edgeStyles'
+import { describeRecall, isNoQuery, type RecallDetails } from '@/lib/recallDetails'
 
 /**
  * Turns raw activity-stream events into ticker rows.
@@ -7,6 +8,7 @@ import { currentRelationType } from '@/lib/edgeStyles'
  * Every row separates FACTS (type, counts, timings — fine on a shared screen)
  * from TEXT (a content preview or a search query — private). The ticker masks
  * `text` until the user asks to see it; nothing private ever goes in `facts`.
+ * A recall's `details` hold both, each line marked (see lib/recallDetails).
  */
 
 export type ActivityKind =
@@ -46,6 +48,8 @@ export interface ActivityItem {
    * `nodeIds`: a recall is opened as a whole, it does not select one memory.
    */
   recall?: RecallRef
+  /** What a recall asked for, for the row's tooltip. Set on every recall row. */
+  details?: RecallDetails
   /** Memory type, when the event carries one (drives the swatch). */
   memoryType?: string
   receivedAt: number
@@ -154,7 +158,7 @@ export function describeEvent(
       // A recall by tag or time window has no query text; the server sends this
       // placeholder. It is not private text and must not be drawn as a mask.
       const query = str(d.query)
-      const hasQuery = query !== null && query !== '(no query)'
+      const hasQuery = query !== null && !isNoQuery(query)
       // An older server does not say WHICH memories a recall returned, and a
       // recall can find nothing. Either way it is listed and cannot be opened.
       const ids = recallResultIds(event)
@@ -174,6 +178,7 @@ export function describeEvent(
         text: hasQuery ? query : null,
         nodeIds: [],
         recall,
+        details: describeRecall(d),
       }
     }
 

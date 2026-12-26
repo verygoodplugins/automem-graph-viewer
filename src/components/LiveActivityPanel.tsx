@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
+import { getConnectionInfo } from '@/api/client'
+import { SHOW_TEXT_KEY } from '@/hooks/useAuth'
 import { useLiveActivity } from '@/hooks/useLiveActivity'
 import { usePersistentState } from '@/hooks/usePersistentState'
 import type { ExpandableGraph } from '@/hooks/useExpandableGraph'
 import { activity } from '@/lib/activity'
 import { memoryTitle } from '@/lib/memoryTitle'
 import type { RecallRef } from '@/lib/streamEvents'
-import { ActivityTicker } from './ActivityTicker'
+import { ActivityTicker, type PressedRow } from './ActivityTicker'
 
 /**
  * Owns the live activity stream and its ticker.
@@ -28,7 +30,10 @@ interface LiveActivityPanelProps {
   types: readonly string[]
   /** Memories a ticker row may select: in view and not hidden. */
   selectableIds: ReadonlySet<string>
-  onSelectNode: (id: string) => void
+  /** The selected memory, however it was selected. */
+  selectedId: string | null
+  /** Select a memory and bring it up, also when it is selected already. Null deselects. */
+  onSelectNode: (id: string | null) => void
   /** Memories that are drawn and not dimmed: what "in view" counts for a recall. */
   drawnIds: ReadonlySet<string>
   /** `drawnIds` while a recall may flash them, null while the user's focus has the scene. */
@@ -43,6 +48,7 @@ export function LiveActivityPanel({
   minImportance,
   types,
   selectableIds,
+  selectedId,
   onSelectNode,
   drawnIds,
   recallFlashIds,
@@ -51,10 +57,32 @@ export function LiveActivityPanel({
 }: LiveActivityPanelProps) {
   // Pause is a "hold on a second" control, so it does not survive a reload.
   const [paused, setPaused] = useState(false)
-  // Neither does revealing memory text: a screen share next week must not
-  // start with last week's reveal still on.
-  const [showText, setShowText] = useState(false)
+  // Showing text does: this list is meant to be left open and read. What is kept
+  // is the server it was switched on for, not just "on", because a link can open
+  // the viewer on another store without a sign-out. That one starts hidden.
+  const [shownFor, setShownFor] = usePersistentState<string | null>(SHOW_TEXT_KEY, null)
+  const { serverUrl } = getConnectionInfo()
+  const showText = shownFor === serverUrl
   const [collapsed, setCollapsed] = usePersistentState('automem_live_collapsed', false)
+
+  // The row whose memory is selected. Known by its key, since two rows can name
+  // the same memory. It lives here and not in App because keys start over when
+  // this panel mounts again.
+  const [pressed, setPressed] = useState<(PressedRow & { snapshotKey: unknown }) | null>(null)
+  // Let go as soon as something else is selected, or nothing, or the overview is
+  // replaced. Dropped for good, not just hidden: selecting the memory again some
+  // other way must not press the row.
+  if (pressed && (pressed.id !== selectedId || pressed.snapshotKey !== snapshotKey)) {
+    setPressed(null)
+  }
+  const toggleMemory = (row: PressedRow) => {
+    if (pressed?.key === row.key) {
+      onSelectNode(null) // the press goes with the selection
+      return
+    }
+    onSelectNode(row.id)
+    setPressed({ ...row, snapshotKey })
+  }
 
   // The same switch names a recall's results on the graph.
   useEffect(() => {
@@ -89,12 +117,13 @@ export function LiveActivityPanel({
       paused={paused}
       onTogglePaused={() => setPaused((p) => !p)}
       showText={showText}
-      onToggleShowText={() => setShowText((v) => !v)}
+      onToggleShowText={() => setShownFor(showText ? null : serverUrl)}
       titleOf={titleOf}
       collapsed={collapsed}
       onToggleCollapsed={() => setCollapsed((c) => !c)}
       nodeIds={selectableIds}
-      onSelectNode={onSelectNode}
+      pressed={pressed}
+      onToggleMemory={toggleMemory}
       drawnIds={drawnIds}
       openRecall={openRecall}
       onToggleRecall={onToggleRecall}
