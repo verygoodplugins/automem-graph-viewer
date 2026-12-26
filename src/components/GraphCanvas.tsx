@@ -71,7 +71,8 @@ const SELECTION_DEFAULT_OPACITY = 0.15;
 // color = a brighter core = more bloom. Resting brightness is a function of
 // importance alone (restingBrightness in lib/importanceScale): an everyday
 // memory sits matte and BELOW the bloom threshold (hue without glow), and only
-// the most important ones reach it.
+// the most important ones reach it, in the lighter hues (amber, cyan, green,
+// orange). The threshold is on luminance, so blue and violet stay just under.
 //
 // "Importance" here is RELATIVE to the loaded overview: a real store's overview
 // is its top slice, 2,000 memories all between 0.90 and 1.00, and the raw value
