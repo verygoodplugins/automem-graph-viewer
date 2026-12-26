@@ -149,14 +149,14 @@ function readable(key: string): string {
 
 function isPrivate(key: string, value: unknown): boolean {
   const shape = KNOWN.get(key)?.[1]
-  // An unknown name is only shown if it can be a parameter name: it may be text too.
-  if (!shape && !/^[a-z][a-z0-9_]*$/i.test(key)) return true
+  // Nobody has looked at what an unknown one can hold, its name included.
+  if (!shape) return true
   if (isVector(key, value)) return false // shown as "sent", never its content
   if (shape === 'text') return true
   if (typeof value === 'number' || typeof value === 'boolean') return false
   if (typeof value !== 'string') return true
   if (shape === 'plain') return !/^(-?\d+(\.\d+)?|true|false)$/i.test(value)
-  return !shape?.has(value)
+  return !shape.has(value)
 }
 
 /** Read what a recall event says. Takes any shape: the event comes off the network. */

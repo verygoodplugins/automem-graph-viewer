@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Billboard, Text } from "@react-three/drei";
 import * as THREE from "three";
@@ -56,6 +56,8 @@ interface Label {
   group: THREE.Group;
   body: THREE.Group;
   title: LabelText;
+  /** Only the selected and the hovered memory have one. */
+  type: RefObject<LabelText>;
 }
 
 /** A label measured where its memory is on screen. All but `perUnit` in pixels. */
@@ -137,6 +139,7 @@ export function NodeLabels({
     const toWorld = root.current.matrixWorld;
     const ap = animatedPositions.current;
     const { width, height } = size;
+    const time = performance.now();
 
     const before = shown.current.now;
     const now = shown.current.before;
@@ -150,7 +153,7 @@ export function NodeLabels({
     const named = (selected ? 1 : 0) + (hovered ? 1 : 0);
 
     // The nearest others, nearest first. None while RecallTitles names memories.
-    const titled = (activity.titles && recallOpen) || activity.titlesUp(performance.now());
+    const titled = (activity.titles && recallOpen) || activity.titlesUp(time);
     const last = titled ? 0 : Math.min(nodes.length, Math.floor(ap.length / 3));
     let found = 0;
     for (let i = 0; i < last; i++) {
@@ -232,6 +235,14 @@ export function NodeLabels({
         0,
       );
       label.body.scale.setScalar(em / perUnit);
+      // It steps back with its memory while a live recall plays, and like the
+      // memory not while it is pointed at.
+      const light = id === hovered ? 1 : 1 - 0.8 * activity.recede(time, id);
+      for (const text of [label.title, label.type.current]) {
+        if (!text) continue;
+        text.fillOpacity = light;
+        text.outlineOpacity = light;
+      }
       label.group.visible = true;
       now.add(id);
     };
@@ -314,10 +325,11 @@ const NodeLabel = memo(function NodeLabel({ id, content, type, order, labels }: 
   const group = useRef<THREE.Group>(null);
   const body = useRef<THREE.Group>(null);
   const title = useRef<LabelText>(null);
+  const typeLine = useRef<LabelText>(null);
   const [material] = useState(() => overlayTextMaterial.clone());
   useLayoutEffect(() => {
     if (!group.current || !body.current || !title.current) return;
-    labels.set(id, { group: group.current, body: body.current, title: title.current });
+    labels.set(id, { group: group.current, body: body.current, title: title.current, type: typeLine });
     return () => void labels.delete(id);
   }, [id, labels]);
 
@@ -342,6 +354,7 @@ const NodeLabel = memo(function NodeLabel({ id, content, type, order, labels }: 
           </Text>
           {type && (
             <Text
+              ref={typeLine}
               fontSize={TYPE_SIZE}
               color="#94a3b8"
               anchorX="center"

@@ -1269,17 +1269,32 @@ export default function App() {
   useEffect(() => activity.cancelGroup(EXPAND_GROUP), [data])
 
   // The links in view changed under a selection. Light the ones the memory has
-  // now, once an expansion has drawn its own. The short wait also spares the
-  // work on every frame of a timeline playback.
+  // now, once an expansion has drawn its own. Playing the timeline changes them
+  // on every frame: a wait that is running is left to run and then reads the
+  // latest, or it would start over each time and never get there.
   const rippleIdRef = useRef(rippleId)
   rippleIdRef.current = rippleId
+  const rippleSyncTimer = useRef(0)
   useEffect(() => {
-    const wait = Math.max(150, expansionInAt.current - performance.now())
-    const timer = window.setTimeout(() => {
+    if (rippleSyncTimer.current) return
+    const sync = () => {
+      const left = expansionInAt.current - performance.now()
+      if (left > 0) {
+        rippleSyncTimer.current = window.setTimeout(sync, left)
+        return
+      }
+      rippleSyncTimer.current = 0
       if (rippleIdRef.current) syncRipple(rippleIdRef.current, drawnLinksRef.current())
-    }, wait)
-    return () => window.clearTimeout(timer)
+    }
+    rippleSyncTimer.current = window.setTimeout(sync, 150)
   }, [filteredEdges, relationshipVisibility, timeTravelVisible, tagVisible])
+  useEffect(
+    () => () => {
+      window.clearTimeout(rippleSyncTimer.current)
+      rippleSyncTimer.current = 0
+    },
+    [],
+  )
 
   // Found path: one pulse runs it from source to target, so the direction of
   // the trace is visible. Keyed on the memories, not the path object, which is

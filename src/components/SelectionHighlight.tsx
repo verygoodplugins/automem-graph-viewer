@@ -3,8 +3,15 @@ import { useFrame } from '@react-three/fiber'
 import { Billboard, Text } from '@react-three/drei'
 import * as THREE from 'three'
 import type { SimulationNode, GraphNode } from '../lib/types'
+import { activity } from '../lib/activity'
 import { PRE_SELECT } from '../lib/palette'
-import { LABEL_ORDER, SELECTION_RING, overlayTextMaterial, toScreen } from '../lib/overlayLabels'
+import {
+  LABEL_ORDER,
+  SELECTION_RING,
+  overlayTextMaterial,
+  toScreen,
+  type LabelText,
+} from '../lib/overlayLabels'
 
 /**
  * Expansion frontier cue: a slowly-rotating dashed ring + "+N more" count
@@ -34,6 +41,9 @@ const COUNT_SIZE = 1.8
 const COUNT_MIN_PX = 11
 const COUNT_MAX_PX = 18
 
+const DASH_OPACITY = 0.5
+const COUNT_OPACITY = 0.9
+
 export function ExpansionFrontierRing({
   node,
   count,
@@ -44,7 +54,9 @@ export function ExpansionFrontierRing({
   const groupRef = useRef<THREE.Group>(null)
   const ringRef = useRef<THREE.Group>(null)
   const countRef = useRef<THREE.Group>(null)
+  const textRef = useRef<LabelText>(null)
   const at = useMemo(() => new THREE.Vector3(), [])
+  const [textMaterial] = useState(() => overlayTextMaterial.clone())
 
   // One shared unit arc geometry + material for all dashes; each dash is a
   // rotated instance of the same arc. Scaled to `radius` on the parent group.
@@ -57,7 +69,7 @@ export function ExpansionFrontierRing({
       new THREE.MeshBasicMaterial({
         color: '#e8ecf4',
         transparent: true,
-        opacity: 0.5,
+        opacity: DASH_OPACITY,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
@@ -66,6 +78,13 @@ export function ExpansionFrontierRing({
 
   useFrame((state) => {
     if (!node) return
+    // Steps back with its memory while a live recall plays.
+    const light = 1 - 0.8 * activity.recede(performance.now(), node.id)
+    dashMaterial.opacity = DASH_OPACITY * light
+    if (textRef.current) {
+      textRef.current.fillOpacity = COUNT_OPACITY * light
+      textRef.current.outlineOpacity = light
+    }
     if (groupRef.current && animatedPositions && nodeIdToIdx) {
       const idx = nodeIdToIdx.get(node.id)
       if (idx !== undefined) {
@@ -108,16 +127,17 @@ export function ExpansionFrontierRing({
         </group>
         <group ref={countRef} position={[0, -radius, 0]}>
           <Text
+            ref={textRef}
             position={[0, -COUNT_SIZE * 0.4, 0]}
             fontSize={COUNT_SIZE}
             color="#e8ecf4"
-            fillOpacity={0.9}
+            fillOpacity={COUNT_OPACITY}
             anchorX="center"
             anchorY="top"
             outlineWidth={COUNT_SIZE * 0.1}
             outlineColor="#000000"
             renderOrder={LABEL_ORDER.more}
-            material={overlayTextMaterial}
+            material={textMaterial}
           >
             {`+${count} more`}
           </Text>

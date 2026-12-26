@@ -2343,8 +2343,8 @@ function InstancedNodes({
     return map;
   }, [nodes]);
 
-  // Front-most thing under a DOM pointer event: a node or a cluster label,
-  // whichever is nearer. null = nothing there, undefined = the mesh cannot be
+  // What is on top under a DOM pointer event: a cluster label, which is drawn over
+  // every node, or else the nearest node. null = nothing there, undefined = the mesh cannot be
   // tested yet. Hover and click share it, so what lights up is always what a
   // click acts on. The labels have no R3F handlers of their own: R3F fires those
   // later and without knowing about the nodes, so one click would do both.
@@ -2360,14 +2360,15 @@ function InstancedNodes({
       );
       // The labels are only mounted while they are shown.
       const labels = clusterLabelsRef.current;
-      const targets = labels ? [mesh, labels] : [mesh];
-      targets.forEach((target) => target.updateMatrixWorld(true));
       raycaster.setFromCamera(ndc, camera);
-      const hit = raycaster.intersectObjects(targets)[0];
-      if (!hit) return null;
-      if (hit.object !== mesh) {
-        return { node: null, cluster: hit.object.userData.cluster };
+      if (labels) {
+        labels.updateMatrixWorld(true);
+        const label = raycaster.intersectObject(labels)[0];
+        if (label) return { node: null, cluster: label.object.userData.cluster };
       }
+      mesh.updateMatrixWorld(true);
+      const hit = raycaster.intersectObject(mesh)[0];
+      if (!hit) return null;
       const node = nodeIndexMap.get(hit.instanceId ?? -1);
       return node ? { node, cluster: null } : null;
     },

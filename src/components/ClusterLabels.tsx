@@ -1,4 +1,4 @@
-import { type MutableRefObject, type RefObject } from "react";
+import { useState, type MutableRefObject, type RefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Text, Billboard } from "@react-three/drei";
 import type { Group } from "three";
@@ -42,6 +42,7 @@ function ClusterLabel({
   isPointed,
   anyHovered,
 }: ClusterLabelProps) {
+  const [material] = useState(() => overlayTextMaterial.clone());
   // Position label above the cluster centroid
   const yOffset = cluster.radius + 8;
 
@@ -70,7 +71,7 @@ function ClusterLabel({
           fillOpacity={titleOpacity}
           maxWidth={60}
           renderOrder={LABEL_ORDER.cluster}
-          material={overlayTextMaterial}
+          material={material}
           userData={{ cluster, opacity: titleOpacity }}
         >
           {cluster.label}
@@ -85,7 +86,7 @@ function ClusterLabel({
           outlineColor="#000000"
           fillOpacity={subtitleOpacity}
           renderOrder={LABEL_ORDER.cluster}
-          material={overlayTextMaterial}
+          material={material}
           userData={{ cluster, opacity: subtitleOpacity }}
         >
           {cluster.memberCount} grouped
