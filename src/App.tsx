@@ -1234,7 +1234,7 @@ export default function App() {
     setRippleHops(hops.length > 0 ? hops : null)
     const timer = window.setTimeout(() => setRippleHops(null), durationMs + 2500)
     return () => window.clearTimeout(timer)
-  }, [rippleId])
+  }, [rippleId, selectionReplay])
 
   // Memories joining from the inspector's "Expand into graph" play one after
   // another (lib/choreography). Set up before the graph has them.

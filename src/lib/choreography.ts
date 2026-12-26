@@ -37,7 +37,7 @@ const MAX_HOPS = 3
 
 /** By hop: how hard a memory flashes (0 is the selected one), and how brightly its link stays lit. */
 const HOP_FLASH = [1.1, 0.9, 0.6, 0.4]
-const HOP_LINK_LIGHT = [0, 0.6, 0.34, 0.2]
+const HOP_LINK_LIGHT = [0, 0.85, 0.5, 0.28]
 /** A link between two memories that were both reached another way, against the above. */
 const CROSS_LINK_LIGHT = 0.5
 /** Past this many memories the whole ripple is turned down, so a hub is a glow and not a glare. */

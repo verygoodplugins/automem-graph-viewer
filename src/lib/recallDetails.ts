@@ -43,8 +43,12 @@ const KNOWN = new Map<string, readonly [label: string, shape: Shape]>([
   ['exclude_tags', ['Excluded tags', 'text']],
   ['min_score', ['Minimum score', 'plain']],
   ['adaptive_floor', ['Adaptive floor', 'plain']],
+  ['scope_fallback', ['Scope fallback', 'plain']],
   ['expand_relations', ['Expand relations', 'plain']],
   ['expand_entities', ['Expand entities', 'plain']],
+  ['expand_respect_tags', ['Expand within tags', 'plain']],
+  ['expand_min_importance', ['Expand min importance', 'plain']],
+  ['expand_min_strength', ['Expand min strength', 'plain']],
   ['relation_limit', ['Relation limit', 'plain']],
   ['expansion_limit', ['Expansion limit', 'plain']],
   ['context', ['Context', 'text']],
@@ -57,6 +61,7 @@ const KNOWN = new Map<string, readonly [label: string, shape: Shape]>([
   ['recency_bias', ['Recency bias', new Set(['auto', 'on', 'off'])]],
   ['state_mode', ['State mode', new Set(['current', 'history'])]],
   ['current_only', ['Current only', 'plain']],
+  ['state_debug', ['State debug', 'plain']],
 ])
 
 /** The request fields every server sends. `params`, when there is one, wins over them. */
