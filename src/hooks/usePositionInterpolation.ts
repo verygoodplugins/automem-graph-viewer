@@ -1,4 +1,4 @@
-import { useRef, useEffect, useMemo } from "react";
+import { useRef, useLayoutEffect, useMemo } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import type { SimulationNode } from "@/lib/types";
 
@@ -26,9 +26,6 @@ export function usePositionInterpolation(
   const targetPositions = useRef(new Float32Array(0));
   const basePositions = useRef(new Float32Array(0));
 
-  // Track whether we've had a first initialization (to snap, not lerp)
-  const initializedRef = useRef(false);
-
   // Node ID to array index mapping
   const nodeIdToIdx = useMemo(() => {
     const map = new Map<string, number>();
@@ -38,19 +35,39 @@ export function usePositionInterpolation(
     return map;
   }, [layoutNodes]);
 
-  // Initialize/resize position arrays when node count changes
-  useEffect(() => {
-    const size = nodeCount * 3;
-    if (currentPositions.current.length !== size) {
-      currentPositions.current = new Float32Array(size);
-      targetPositions.current = new Float32Array(size);
-      basePositions.current = new Float32Array(size);
-      initializedRef.current = false;
-    }
-  }, [nodeCount]);
+  // The id-to-index map the buffers are laid out by right now.
+  const heldRef = useRef<Map<string, number>>(new Map());
 
-  // Update base and target positions when layout changes or simulation ticks
-  useEffect(() => {
+  // Update base and target positions when layout changes or simulation ticks.
+  // A layout effect, so that no frame is drawn with the new indices and the old
+  // buffers.
+  useLayoutEffect(() => {
+    const held = heldRef.current;
+    if (held !== nodeIdToIdx) {
+      // The set of nodes changed. One that was here before goes on from where it
+      // is drawn, wherever its slot is now, so that an arrival never makes the
+      // rest of the graph jump. One that is new starts where the layout put it:
+      // it grows in on the spot and does not fly in.
+      const before = currentPositions.current;
+      const current = new Float32Array(nodeCount * 3);
+      layoutNodes.forEach((n, i) => {
+        const from = held.get(n.id);
+        if (from !== undefined) {
+          current.set(before.subarray(from * 3, from * 3 + 3), i * 3);
+        } else {
+          current[i * 3] = n.x ?? 0;
+          current[i * 3 + 1] = n.y ?? 0;
+          current[i * 3 + 2] = n.z ?? 0;
+        }
+      });
+      currentPositions.current = current;
+      if (basePositions.current.length !== current.length) {
+        targetPositions.current = new Float32Array(current.length);
+        basePositions.current = new Float32Array(current.length);
+      }
+      heldRef.current = nodeIdToIdx;
+    }
+
     for (let i = 0; i < layoutNodes.length; i++) {
       const n = layoutNodes[i];
       const offset = i * 3;
@@ -59,14 +76,10 @@ export function usePositionInterpolation(
       basePositions.current[offset + 2] = n.z ?? 0;
     }
     targetPositions.current.set(basePositions.current);
-    if (!initializedRef.current) {
-      currentPositions.current.set(basePositions.current);
-      initializedRef.current = true;
-    }
     // Performance mode draws on demand, and a layout tick alone asks for nothing:
     // without this the graph moves only when something else causes a frame.
     invalidate();
-  }, [layoutNodes, layoutTick, invalidate]);
+  }, [layoutNodes, layoutTick, nodeCount, nodeIdToIdx, invalidate]);
 
   // Lerp current positions toward targets each frame
   useFrame((state, delta) => {
