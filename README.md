@@ -6,13 +6,22 @@ This repository is the source of truth for the visualizer service. The `automem`
 
 ## Screenshots
 
-![AutoMem Graph Viewer overview with memory graph, search, stats, and timeline controls](docs/img/graph-viewer-overview.png)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/img/graph-viewer-live-still.png">
+  <img src="docs/img/graph-viewer-live.webp" alt="The graph grouped by entity. A live recall dims it and lights up the eight memories it returned, with their names. Then a new link is drawn between two of them">
+</picture>
 
-| Whole-store search | Memory inspector |
+An agent recalls something and the memories it got back light up. Then it links two of them. Both show in the Activity list as they happen.
+
+| Overview, semantic groups | Whole-store search, grouped by tag |
 |---|---|
-| ![Search results sidebar with By Tags clustering active](docs/img/graph-viewer-search.png) | ![Selected memory inspector with tags, metadata, and relationship controls](docs/img/graph-viewer-inspector.png) |
+| ![Memories in clusters joined by a few links, with the live Activity list, the legend and the minimap](docs/img/graph-viewer-overview.png) | ![Search results with a score bar for each memory, and the matching memories lit in the graph](docs/img/graph-viewer-search.png) |
 
-![Graph settings drawer showing clustering mode controls](docs/img/graph-viewer-settings-clustering.png)
+| Selected memory, grouped by entity | Settings, grouped by type |
+|---|---|
+| ![Selected memory with its links lit three hops out, and the inspector showing why the search recalled it](docs/img/graph-viewer-inspector.png) | ![Settings panel with the importance range, how many memories to show and the cluster modes](docs/img/graph-viewer-settings.png) |
+
+Switch the grouping under Settings, Clustering. The memories in these pictures are made up.
 
 ## Requirements
 

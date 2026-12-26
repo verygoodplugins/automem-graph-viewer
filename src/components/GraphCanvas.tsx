@@ -111,6 +111,13 @@ const MAX_LIT_LINKS = MAX_TRACES + 300;
 const LIT_LINK_GLOW = 2;
 const LIT_LINK_WHITEN = 0.15;
 const LIT_LINK_RENDER_ORDER = 4;
+/**
+ * The resting links come first, before the nodes (0), and write no depth. Left to
+ * three's own sorting, which goes by distance, their place changes with the camera:
+ * drawn before the nodes with depth they cut lines out of them, drawn after them
+ * they darken them.
+ */
+const WEB_RENDER_ORDER = -1;
 const TRACE_TIP_LIGHT = 1.4;
 const TRACE_TIP_SHARE = 0.45;
 
@@ -2248,11 +2255,12 @@ function BatchedEdges({
 
   return (
     <>
-      <lineSegments ref={lineRef}>
+      <lineSegments ref={lineRef} renderOrder={WEB_RENDER_ORDER}>
         <bufferGeometry />
         <lineBasicMaterial
           vertexColors
           transparent
+          depthWrite={false}
           opacity={linkOpacity}
         />
       </lineSegments>
