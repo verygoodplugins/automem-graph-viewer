@@ -109,18 +109,21 @@ const SPOTLIT_BRIGHTNESS = 2.0;
 const BACKDROP_NODE_LIGHT = 0.18;
 const BACKDROP_EDGE_LIGHT = 0.2;
 const LIT_SWELL = 0.3;
-// Links between two memories of that recall, drawn again on top as light.
-const MAX_LIT_LINKS = 400;
+// Lit links, drawn again on top as light: those between two memories of a recall,
+// and those activity has travelled (the traces in lib/activity.ts). A trace's
+// drawing end is brighter than the rest of it until it has settled.
+const MAX_LIT_LINKS = MAX_TRACES + 300;
 const LIT_LINK_GLOW = 2;
 const LIT_LINK_WHITEN = 0.15;
 const LIT_LINK_RENDER_ORDER = 4;
+const TRACE_TIP_LIGHT = 1.4;
+const TRACE_TIP_SHARE = 0.45;
 
-// Curved edges: tessellate each link into a shallow arc instead of a straight
-// segment, and modulate brightness by relationship strength. EDGE_SEGMENTS sub-
-// segments per edge -> EDGE_SEGMENTS*2 lineSegments vertices. The arc itself
-// (control point, bow depth) lives in lib/edgeArc.ts so the activity pulses that
-// travel along edges sample the exact curve drawn here.
-const EDGE_SEGMENTS = 6;
+// Curved edges: each link is a shallow arc instead of a straight segment, with
+// brightness modulated by relationship strength. EDGE_SEGMENTS sub-segments per
+// edge -> EDGE_SEGMENTS*2 lineSegments vertices. The arc itself (control point,
+// bow depth) lives in lib/edgeArc.ts so the activity pulses that travel along
+// edges sample the exact curve drawn here.
 const EDGE_VERTS = EDGE_SEGMENTS * 2;
 
 import {
@@ -133,8 +136,8 @@ import { TRACE_START, TRACE_END, TRACE_PATH } from "../lib/palette";
 import { matchesSearch } from "../lib/searchMatch";
 import { getDefaultHandBridgeUrl } from "../lib/handBridge";
 import { ActivityPulses } from "./ActivityPulses";
-import { edgeControlPoint, edgePairKey } from "../lib/edgeArc";
-import { activity, type Backdrop } from "../lib/activity";
+import { EDGE_SEGMENTS, edgePairKey, writeEdgeArc } from "../lib/edgeArc";
+import { activity, BIRTH_MS, linkKey, MAX_TRACES, type Backdrop } from "../lib/activity";
 import {
   importanceSizeFactor,
   relativeImportance,
@@ -1221,6 +1224,9 @@ function Scene({
   // selected one, but it gets no ring or label, and a hand cannot pick it.
   const isShown = (id: string) =>
     !timeTravelActive || (timeTravelVisibleNodes?.has(id) ?? true);
+  // The same, read per frame: a memory still waiting to grow in has no size yet.
+  const isPresent = (id: string) =>
+    isShown(id) && (activity.age(id, performance.now()) ?? 0) >= 0;
 
   // The selection and frontier rings sit around the node as it is drawn, so
   // they scale with it (see importanceSizeFactor).
@@ -1508,7 +1514,7 @@ function Scene({
     const ap = animPositions.current;
     for (let ni = 0; ni < layoutNodes.length; ni++) {
       const n = layoutNodes[ni];
-      if (!isShown(n.id)) continue;
+      if (!isPresent(n.id)) continue;
       const px = ap.length > ni * 3 ? ap[ni * 3] : (n.x ?? 0);
       const py = ap.length > ni * 3 + 1 ? ap[ni * 3 + 1] : (n.y ?? 0);
       const pz = ap.length > ni * 3 + 2 ? ap[ni * 3 + 2] : (n.z ?? 0);
@@ -1623,7 +1629,6 @@ function Scene({
           nodeById={nodeById}
           animatedPositions={animPositions}
           nodeIdToIdx={nodeIdToIdx}
-          selectedNode={selectedNode}
           relationshipVisibility={relationshipVisibility}
           linkOpacity={displayConfig.linkOpacity}
           focusStates={focusStates}
@@ -1723,7 +1728,7 @@ function Scene({
             labelFadeDistance={displayConfig.labelFadeDistance}
             matchingIds={matchingIds}
             recallOpen={recallOpen && spotlightActive}
-            isShown={isShown}
+            isShown={isPresent}
             animatedPositions={animPositions}
             nodeIdToIdx={nodeIdToIdx}
           />
@@ -1735,7 +1740,7 @@ function Scene({
               nodes={layoutNodes}
               pinnedIds={recallOpen && spotlightActive ? matchingIds : null}
               labelledIds={[selectedNode?.id, hoveredNode?.id]}
-              isShown={isShown}
+              isShown={isPresent}
               radiusOf={(node) =>
                 node.radius *
                 importanceSizeFactor(relativeImportance(node.importance, importanceScale)) *
@@ -1773,7 +1778,6 @@ interface BatchedEdgesProps {
   nodeById: Map<string, SimulationNode>;
   animatedPositions: React.MutableRefObject<Float32Array>;
   nodeIdToIdx: Map<string, number>;
-  selectedNode: GraphNode | null;
   relationshipVisibility: RelationshipVisibility;
   linkOpacity: number;
   focusStates: Map<string, NodeFocusState>;
@@ -1803,12 +1807,14 @@ interface LitLink {
 }
 
 /**
- * The links between memories of a live recall, lit while the rest of the scene
- * steps back. They glow in place, with nothing travelling along them: they say
- * that two of the results are linked, not that the recall went that way.
+ * Links drawn a second time as light, for two reasons:
+ *  - both of their ends are results of a live recall. They glow in place, with
+ *    nothing travelling along them: they say that two of the results are linked,
+ *    not that the recall went that way;
+ *  - activity travelled them (a trace on the bus). Drawn as far as it has come.
  *
- * Positions are copied from the edge buffer, so a lit link is always a drawn one
- * (toggles, time travel and the tag filter included) and lies on its curve.
+ * Only a link that is drawn can be lit (toggles, time travel and the tag filter
+ * included), and it lies on the same curve.
  */
 function useLitLinks() {
   const { geometry, material } = useMemo(() => {
@@ -1835,23 +1841,25 @@ function useLitLinks() {
     [geometry, material],
   );
 
-  // Which links each recall lights. Looked up again only when its memories or
-  // the drawn edges change, not per frame. Weak, so a recall that is over takes
-  // its links with it however long the next ones keep coming.
+  // The drawn links by pair, and which of them each recall lights. Looked up again
+  // only when the drawn edges or a recall's memories change, not per frame. Weak,
+  // so a recall that is over takes its links with it however long the next ones
+  // keep coming.
+  const byPair = useRef<{ drawn: DrawnEdge[]; links: Map<string, LitLink> } | null>(null);
   const found = useRef(new WeakMap<Backdrop, { litAt: Backdrop["litAt"]; links: LitLink[] }>());
-  const foundIn = useRef<DrawnEdge[] | null>(null);
 
   const update = useCallback(
-    (drawn: DrawnEdge[], edgePositions: Float32Array, linkOpacity: number) => {
-      const { backdrops } = activity;
-      if (backdrops.length === 0 || linkOpacity <= 0) {
+    (drawn: DrawnEdge[], ap: Float32Array, linkOpacity: number) => {
+      const { backdrops, traces } = activity;
+      if ((backdrops.length === 0 && traces.length === 0) || linkOpacity <= 0) {
         if (geometry.drawRange.count !== 0) geometry.setDrawRange(0, 0);
         return;
       }
-      if (foundIn.current !== drawn) {
-        foundIn.current = drawn;
+      if (byPair.current?.drawn !== drawn) {
+        byPair.current = { drawn, links: linksByPair(drawn) };
         found.current = new WeakMap();
       }
+      const { links: drawnLinks } = byPair.current;
       const now = performance.now();
       const posAttr = geometry.getAttribute("position") as THREE.BufferAttribute;
       const colorAttr = geometry.getAttribute("color") as THREE.BufferAttribute;
@@ -1859,30 +1867,92 @@ function useLitLinks() {
       const col = colorAttr.array as Float32Array;
       const block = EDGE_VERTS * 3;
       let n = 0;
+
+      /**
+       * Light a link over `from..to` of its length. `heat` brightens the end at
+       * `tip`; without a tip the light is even.
+       */
+      const light = (
+        link: LitLink,
+        level: number,
+        from = 0,
+        to = 1,
+        tip: number | null = null,
+        heat = 0,
+      ) => {
+        if (n >= MAX_LIT_LINKS || level <= 0 || to <= from) return;
+        const { srcIdx, tgtIdx } = drawn[link.slot];
+        if (srcIdx * 3 + 2 >= ap.length || tgtIdx * 3 + 2 >= ap.length) return;
+        const off = n * block;
+        writeEdgeArc(
+          pos,
+          off,
+          ap[srcIdx * 3],
+          ap[srcIdx * 3 + 1],
+          ap[srcIdx * 3 + 2],
+          ap[tgtIdx * 3],
+          ap[tgtIdx * 3 + 1],
+          ap[tgtIdx * 3 + 2],
+          from,
+          to,
+        );
+        for (let v = 0; v < EDGE_VERTS; v++) {
+          let l = level;
+          if (tip !== null && heat > 0) {
+            const at = Math.min(Math.max((Math.floor(v / 2) + (v % 2)) / EDGE_SEGMENTS, from), to);
+            const near = Math.max(0, 1 - Math.abs(tip - at) / TRACE_TIP_SHARE);
+            l *= 1 + TRACE_TIP_LIGHT * heat * near * near;
+          }
+          col[off + v * 3] = link.rgb[0] * l;
+          col[off + v * 3 + 1] = link.rgb[1] * l;
+          col[off + v * 3 + 2] = link.rgb[2] * l;
+        }
+        n++;
+      };
+
+      for (const trace of traces) {
+        const link = drawnLinks.get(trace.key);
+        if (!link) continue;
+        let level = activity.traceLevel(trace, now) * linkOpacity;
+        if (level <= 0) continue;
+        // It steps back for a recall like the memories it joins.
+        if (backdrops.length > 0) {
+          const receded = Math.min(
+            activity.recede(now, trace.source),
+            activity.recede(now, trace.target),
+          );
+          level *= 1 - (1 - BACKDROP_EDGE_LIGHT) * receded;
+        }
+        const reach = activity.traceReach(trace, now);
+        const heat = activity.traceHeat(trace, now);
+        if (trace.source === link.source) light(link, level, 0, reach, reach, heat);
+        else light(link, level, 1 - reach, 1, 1 - reach, heat);
+      }
+
       for (const backdrop of backdrops) {
         let entry = found.current.get(backdrop);
         if (!entry || entry.litAt !== backdrop.litAt) {
-          entry = { litAt: backdrop.litAt, links: linksBetween(backdrop.litAt, drawn) };
+          const { litAt } = backdrop;
+          entry = {
+            litAt,
+            links: Array.from(drawnLinks.values()).filter(
+              (link) => litAt.has(link.source) && litAt.has(link.target),
+            ),
+          };
           found.current.set(backdrop, entry);
         }
         for (const link of entry.links) {
-          if (n >= MAX_LIT_LINKS) break;
+          // Still drawing itself in: its trace is its light.
+          if (activity.growing && activity.growth(linkKey(link.source, link.target), now)) continue;
           // Lit once both of its ends are.
-          const level =
+          light(
+            link,
             linkOpacity *
-            Math.min(
-              activity.litIn(backdrop, link.source, now),
-              activity.litIn(backdrop, link.target, now),
-            );
-          if (level <= 0) continue;
-          const from = link.slot * block;
-          pos.set(edgePositions.subarray(from, from + block), n * block);
-          for (let v = 0; v < EDGE_VERTS; v++) {
-            col[n * block + v * 3] = link.rgb[0] * level;
-            col[n * block + v * 3 + 1] = link.rgb[1] * level;
-            col[n * block + v * 3 + 2] = link.rgb[2] * level;
-          }
-          n++;
+              Math.min(
+                activity.litIn(backdrop, link.source, now),
+                activity.litIn(backdrop, link.target, now),
+              ),
+          );
         }
       }
       if (n > 0) {
@@ -1901,31 +1971,30 @@ function useLitLinks() {
 }
 
 /** One link per pair: two memories can be joined by several, on the same curve. */
-function linksBetween(ids: ReadonlyMap<string, number>, drawn: DrawnEdge[]): LitLink[] {
+function linksByPair(drawn: DrawnEdge[]): Map<string, LitLink> {
   const best = new Map<string, { weight: number; slot: number }>();
   drawn.forEach(({ edge }, slot) => {
-    if (edge.source === edge.target || !ids.has(edge.source) || !ids.has(edge.target)) return;
-    const key =
-      edge.source < edge.target
-        ? edgePairKey(edge.source, edge.target)
-        : edgePairKey(edge.target, edge.source);
+    if (edge.source === edge.target) return;
+    const key = linkKey(edge.source, edge.target);
     const weight = getEdgeStyle(edge.type).opacity * (0.5 + (edge.strength ?? 0.5));
     const known = best.get(key);
     if (!known || weight > known.weight) best.set(key, { weight, slot });
   });
   const white = new THREE.Color(1, 1, 1);
-  return Array.from(best.values(), ({ slot }) => {
+  const links = new Map<string, LitLink>();
+  best.forEach(({ slot }, key) => {
     const { edge } = drawn[slot];
     const color = new THREE.Color(getEdgeStyle(edge.type).color)
       .lerp(white, LIT_LINK_WHITEN)
       .multiplyScalar(LIT_LINK_GLOW);
-    return {
+    links.set(key, {
       slot,
       source: edge.source,
       target: edge.target,
       rgb: [color.r, color.g, color.b],
-    };
+    });
   });
+  return links;
 }
 
 function BatchedEdges({
@@ -1933,7 +2002,6 @@ function BatchedEdges({
   nodeById,
   animatedPositions,
   nodeIdToIdx,
-  selectedNode,
   relationshipVisibility,
   linkOpacity,
   focusStates,
@@ -2008,10 +2076,6 @@ function BatchedEdges({
         pathEdgeKeys?.has(edgeKey1) || pathEdgeKeys?.has(edgeKey2);
       const hasActivePath = pathEdgeKeys && pathEdgeKeys.size > 0;
 
-      const isHighlighted =
-        selectedNode &&
-        (edge.source === selectedNode.id || edge.target === selectedNode.id);
-
       const isDimmed = hasActivePath && !isInPath;
 
       const style = getEdgeStyle(edge.type);
@@ -2040,11 +2104,6 @@ function BatchedEdges({
         alpha = 1.0;
       } else if (isDimmed) {
         alpha *= 0.25;
-      } else if (isHighlighted) {
-        // Every authored type has an opacity of 0.6 or more and gets the full 0.9.
-        // SIMILAR_TO sits lower because it is drawn twice: at 0.9 the pair would
-        // outshine a selected RELATES_TO at the default link opacity.
-        alpha = 0.9 * Math.min(1, style.opacity / 0.6);
       } else if (isSearchRelevant) {
         alpha = Math.min(1, alpha * 2.0);
       } else if (spotlightActive) {
@@ -2070,7 +2129,6 @@ function BatchedEdges({
     edges,
     nodeById,
     nodeIdToIdx,
-    selectedNode,
     relationshipVisibility,
     linkOpacity,
     focusStates,
@@ -2115,37 +2173,30 @@ function BatchedEdges({
     if (colorAttr) colorAttr.needsUpdate = true;
   }, [edgeIndices]);
 
-  // Scratch arc points (EDGE_SEGMENTS+1 points × 3 floats), reused per edge so
-  // the per-frame curve sampling allocates nothing.
-  const arcPtsRef = useRef(new Float32Array((EDGE_SEGMENTS + 1) * 3));
-  const ctrlRef = useRef(new Float32Array(3));
-
-  // Update edge positions and colors from animated positions each frame. Each
-  // edge is sampled as a quadratic bezier (source → outward control → target)
-  // and emitted as EDGE_SEGMENTS lineSegments pairs.
+  // Update edge positions from animated positions each frame. Each edge is a
+  // quadratic bezier (source → outward control → target), drawn as EDGE_SEGMENTS
+  // lineSegments pairs.
   useFrame(() => {
     if (!lineRef.current) return;
     const ap = animatedPositions.current;
     if (visibleCount === 0 || ap.length === 0) {
       lineRef.current.geometry.setDrawRange(0, 0);
       lineRef.current.geometry.computeBoundingSphere();
-      litLinks.update(edgeIndices, posBufferRef.current, 0);
+      litLinks.update(edgeIndices, ap, 0);
       return;
     }
 
     // A live recall: the web steps back with the memories. The material's color
-    // multiplies the vertex colors, so this costs no upload. Not on top of the
-    // spotlight's own dimming, which has already done it.
-    const receded = spotlightActive ? 0 : activity.recede(performance.now());
+    // multiplies the vertex colors, so this costs no upload.
+    const now = performance.now();
     (lineRef.current.material as THREE.LineBasicMaterial).color.setScalar(
-      1 - (1 - BACKDROP_EDGE_LIGHT) * receded,
+      1 - (1 - BACKDROP_EDGE_LIGHT) * activity.recede(now),
     );
 
     const posBuf = posBufferRef.current;
-    const arc = arcPtsRef.current;
-    const ctrl = ctrlRef.current;
+    const { growing } = activity;
     for (let i = 0; i < edgeIndices.length; i++) {
-      const { srcIdx, tgtIdx } = edgeIndices[i];
+      const { srcIdx, tgtIdx, edge } = edgeIndices[i];
       const off = i * EDGE_VERTS * 3;
 
       if (srcIdx * 3 + 2 >= ap.length || tgtIdx * 3 + 2 >= ap.length) {
@@ -2154,44 +2205,21 @@ function BatchedEdges({
         continue;
       }
 
-      const sx = ap[srcIdx * 3];
-      const sy = ap[srcIdx * 3 + 1];
-      const sz = ap[srcIdx * 3 + 2];
-      const tx = ap[tgtIdx * 3];
-      const ty = ap[tgtIdx * 3 + 1];
-      const tz = ap[tgtIdx * 3 + 2];
-
-      // Control point of this edge's arc — shared with ActivityPulses so a
-      // pulse always rides the curve that is actually drawn.
-      edgeControlPoint(sx, sy, sz, tx, ty, tz, ctrl);
-      const cx = ctrl[0];
-      const cy = ctrl[1];
-      const cz = ctrl[2];
-
-      // Sample the bezier at EDGE_SEGMENTS+1 points.
-      for (let p = 0; p <= EDGE_SEGMENTS; p++) {
-        const t = p / EDGE_SEGMENTS;
-        const u = 1 - t;
-        const w0 = u * u;
-        const w1 = 2 * u * t;
-        const w2 = t * t;
-        arc[p * 3] = w0 * sx + w1 * cx + w2 * tx;
-        arc[p * 3 + 1] = w0 * sy + w1 * cy + w2 * ty;
-        arc[p * 3 + 2] = w0 * sz + w1 * cz + w2 * tz;
-      }
-
-      // Emit consecutive points as lineSegments pairs: (P0,P1),(P1,P2),…
-      let w = off;
-      for (let s = 0; s < EDGE_SEGMENTS; s++) {
-        const a = s * 3;
-        const b = (s + 1) * 3;
-        posBuf[w++] = arc[a];
-        posBuf[w++] = arc[a + 1];
-        posBuf[w++] = arc[a + 2];
-        posBuf[w++] = arc[b];
-        posBuf[w++] = arc[b + 1];
-        posBuf[w++] = arc[b + 2];
-      }
+      // A link that has just come in is drawn as far as it has grown.
+      const growth = growing ? activity.growth(linkKey(edge.source, edge.target), now) : null;
+      const fromSource = growth?.from !== edge.target;
+      writeEdgeArc(
+        posBuf,
+        off,
+        ap[srcIdx * 3],
+        ap[srcIdx * 3 + 1],
+        ap[srcIdx * 3 + 2],
+        ap[tgtIdx * 3],
+        ap[tgtIdx * 3 + 1],
+        ap[tgtIdx * 3 + 2],
+        growth && !fromSource ? 1 - growth.reach : 0,
+        growth && fromSource ? growth.reach : 1,
+      );
     }
 
     const geometry = lineRef.current.geometry;
@@ -2206,7 +2234,7 @@ function BatchedEdges({
     }
     geometry.setDrawRange(0, visibleCount * EDGE_VERTS);
     geometry.computeBoundingSphere();
-    litLinks.update(edgeIndices, posBuf, spotlightActive ? 0 : linkOpacity);
+    litLinks.update(edgeIndices, ap, linkOpacity);
   });
 
   if (maxEdges === 0) return null;
@@ -2479,22 +2507,16 @@ function InstancedNodes({
   hasTagFilterRef.current = hasTagFilter;
   tagFilteredNodeIdsRef.current = tagFilteredNodeIds;
 
-  // Arrival animation: when an expansion merges nodes, stamp each new id with
-  // its arrival time. For ARRIVAL_MS the node scales up from ~0.2x with an
-  // emissive boost that catches the bloom pass — embers cooling into place —
-  // so the user unmistakably sees WHERE the graph just grew.
-  const ARRIVAL_MS = 1500;
-  const arrivalsRef = useRef<Map<string, number>>(new Map());
-  useEffect(() => {
+  // A memory that joins the graph grows in (`activity.bear`), with a glow that
+  // catches the bloom pass — an ember cooling into place — so it is unmistakable
+  // WHERE the graph just grew. Whoever adds it may have set its moment already;
+  // any other new one grows in now. A layout effect, so it is settled before the
+  // first frame that has the memory.
+  useLayoutEffect(() => {
     const now = performance.now();
-    // Sweep expired entries first: useFrame only deletes an entry when its
-    // node is still rendered, so an Undo that removes nodes mid-animation
-    // would otherwise leave their ids in the map forever.
-    arrivalsRef.current.forEach((startedAt, id) => {
-      if (now - startedAt > ARRIVAL_MS) arrivalsRef.current.delete(id);
+    newNodeIds?.forEach((id) => {
+      if (activity.age(id, now) === null) activity.bear(id);
     });
-    if (!newNodeIds || newNodeIds.size === 0) return;
-    newNodeIds.forEach((id) => arrivalsRef.current.set(id, now));
   }, [newNodeIds]);
 
   // Shared geometry and material - created once
@@ -2524,15 +2546,12 @@ function InstancedNodes({
   const nodeCount = nodes.length;
   const scalesRef = useRef<Float32Array>(new Float32Array(0));
   const targetScalesRef = useRef<Float32Array>(new Float32Array(0));
-  // Deep dive: z-offset for selected node (pulls toward camera)
-  const zOffsetsRef = useRef<Float32Array>(new Float32Array(0));
-  const targetZOffsetsRef = useRef<Float32Array>(new Float32Array(0));
 
   // Resize animation arrays when node count changes. The graph is append-only
   // (indices are stable), so the values of nodes that are still here carry
   // over: without that, every arrival — and live activity makes them arrive
-  // unprompted — would reset all scales to 1 and all z-offsets to 0, popping
-  // time-travel-hidden nodes back into view and replaying the selection dive.
+  // unprompted — would reset all scales to 1, popping time-travel-hidden nodes
+  // back into view.
   useEffect(() => {
     if (scalesRef.current.length !== nodeCount) {
       const resized = (prev: Float32Array, fill: number) => {
@@ -2543,8 +2562,6 @@ function InstancedNodes({
       };
       scalesRef.current = resized(scalesRef.current, 1);
       targetScalesRef.current = resized(targetScalesRef.current, 1);
-      zOffsetsRef.current = resized(zOffsetsRef.current, 0);
-      targetZOffsetsRef.current = resized(targetZOffsetsRef.current, 0);
     }
   }, [nodeCount]);
 
@@ -2586,8 +2603,9 @@ function InstancedNodes({
     const frameNow = performance.now();
     const activityLive = !activity.nodesIdle;
     const reducedMotion = activity.reducedMotion;
-    // A live recall holds the scene. Not under the spotlight, which dims it already.
-    const backdropUp = !spotlightActive && activity.backdrops.length > 0;
+    const birthsPending = activity.birthsPending;
+    // Something holds the scene: a live recall, or an expansion playing.
+    const backdropUp = activity.backdrops.length > 0;
 
     nodes.forEach((node, i) => {
       const isSelected = selectedNode?.id === node.id;
@@ -2666,27 +2684,6 @@ function InstancedNodes({
           );
       scalesRef.current[i] = newScale;
 
-      // Deep dive z-offset: selected node pops toward camera, connected nodes follow slightly
-      // This creates a "focus" effect where the selected node comes forward
-      const DEEP_DIVE_DISTANCE = 25; // How far forward selected node moves
-      const CONNECTED_DIVE_DISTANCE = 10; // How far connected nodes follow
-      let targetZOffset = 0;
-      if (isSelected) {
-        targetZOffset = DEEP_DIVE_DISTANCE;
-      } else if (selectedNode && connectedIds.has(node.id)) {
-        targetZOffset = CONNECTED_DIVE_DISTANCE;
-      }
-      targetZOffsetsRef.current[i] = targetZOffset;
-
-      // Smooth z-offset animation (slightly slower for dramatic effect)
-      const currentZOffset = zOffsetsRef.current[i] ?? 0;
-      const newZOffset = THREE.MathUtils.lerp(
-        currentZOffset,
-        targetZOffset,
-        Math.min(1, delta * 6),
-      );
-      zOffsetsRef.current[i] = newZOffset;
-
       // Apply pulsing for search matches and path nodes
       let finalScale = newScale;
       // Results view only: once a memory is selected the scene is its own, and
@@ -2712,18 +2709,14 @@ function InstancedNodes({
         1 + Math.sin(breathingTime + nodePhase) * breathingAmplitude;
       finalScale *= breathing;
 
-      // Arrival: scale up from 0.2x and glow while the ember cools (≤1.5s).
+      // Arrival: it grows in and glows while the ember cools. Before its moment
+      // it has no size, so it can be neither seen nor clicked.
       let arrivalGlow = 1;
-      const arrivedAt = arrivalsRef.current.get(node.id);
-      if (arrivedAt !== undefined) {
-        const at = (performance.now() - arrivedAt) / ARRIVAL_MS;
-        if (at >= 1) {
-          arrivalsRef.current.delete(node.id);
-        } else {
-          const ease = 1 - Math.pow(1 - at, 3);
-          finalScale *= 0.2 + 0.8 * ease;
-          arrivalGlow = 1 + 2.5 * (1 - at);
-        }
+      const age = birthsPending ? activity.age(node.id, frameNow) : null;
+      if (age !== null) {
+        const at = Math.max(0, age / BIRTH_MS);
+        finalScale *= 1 - Math.pow(1 - at, 3);
+        arrivalGlow = 1 + 2.5 * (1 - at);
       }
 
       // Activity: how hard this memory is firing right now (0 when idle).
@@ -2753,8 +2746,10 @@ function InstancedNodes({
       const relImportance = relativeImportance(node.importance, importanceScale);
       const size =
         node.radius * importanceSizeFactor(relImportance) * finalScale * nodeSizeScale;
-      if (Number.isFinite(px + py + pz + newZOffset + size)) {
-        tempPosition.set(px, py, pz + newZOffset);
+      if (Number.isFinite(px + py + pz + size)) {
+        // Exactly where its links, ring and label are drawn. Nothing may move a
+        // memory on its own here: they would no longer meet.
+        tempPosition.set(px, py, pz);
         tempScale.setScalar(size);
       } else {
         // Hide a node with a broken position or size. Written as is, one NaN in
@@ -2781,54 +2776,47 @@ function InstancedNodes({
       }
 
       const resting = restingBrightness(relImportance);
-      const ownLight = resting + (Math.max(SPOTLIT_BRIGHTNESS, resting) - resting) * lit;
-
-      if (isDimmed && !isInPath) {
-        if (spotlightActive && !matchingIds.has(node.id)) {
-          // Results view: non-matches recede INTO the near-black void — keep
-          // their hue (no gray lerp; that read as mud) and pull brightness way
-          // down. Against this backdrop that's visually equivalent to lowering
-          // opacity, without the depth-write holes true per-instance alpha
-          // punches in the edge web behind translucent spheres.
-          tempColor.multiplyScalar(0.15);
-        } else {
-          // Path / tag-filter dimming keeps its softer treatment. Half the
-          // resting FLOOR, so even the least important undimmed node is twice
-          // as bright as a dimmed one.
-          tempColor.multiplyScalar(DIMMED_BRIGHTNESS);
-        }
-      } else if (
-        isSelected ||
-        isHovered ||
-        isSearchMatch ||
-        isInPath
-      ) {
+      let light: number;
+      if (isSelected || isHovered || isSearchMatch || isInPath) {
         // Brighten selected/hovered/path/match nodes. Spotlight matches get an
-        // extra push so they cross the bloom threshold and visibly glow.
-        let brightenFactor = isInPath ? 1.3 : 1.2;
-        if (spotlightActive && isSearchMatch) brightenFactor = SPOTLIT_BRIGHTNESS;
-        // Never below the node's own light, resting or lit by a recall: hovering
-        // or selecting a memory must not make it dimmer.
-        tempColor.multiplyScalar(Math.max(brightenFactor, ownLight));
+        // extra push so they cross the bloom threshold and visibly glow. Never
+        // below the node's own light: selecting a memory must not dim it.
+        light = isInPath ? 1.3 : 1.2;
+        if (spotlightActive && isSearchMatch) light = SPOTLIT_BRIGHTNESS;
+        light = Math.max(light, resting);
       } else {
         // Resting light = importance, nothing else (see the glow grammar note
         // at the top of this file).
-        tempColor.multiplyScalar(ownLight);
+        light = resting;
       }
-      // Apply focus mode opacity (but don't dim path nodes)
-      if (!isInPath) {
-        let light = focusOpacity;
-        if (backdropUp && !isHovered) {
-          // Something happening to a memory right now (stored, linked) shows
-          // through the dim of a recall it is not part of.
-          const alive = Math.min(1, Math.max(fire, arrivalGlow - 1));
-          const receded = activity.recede(frameNow, node.id) * (1 - alive);
-          // The darker of the two, not both: the selection taking over from a
-          // recall must not black the scene out on the way.
-          light = Math.min(light, 1 - (1 - BACKDROP_NODE_LIGHT) * receded);
-        }
-        tempColor.multiplyScalar(light);
+      // What a backdrop leaves of it, taken before the other dimming below.
+      let steppedBack = light;
+      if (backdropUp && !isHovered) {
+        // Something happening to a memory right now (stored, linked) shows
+        // through the dim of a recall it is not part of.
+        const alive = Math.min(1, Math.max(fire, arrivalGlow - 1));
+        const receded = activity.recede(frameNow, node.id) * (1 - alive);
+        steppedBack *= 1 - (1 - BACKDROP_NODE_LIGHT) * receded;
       }
+      if (isDimmed && !isInPath) {
+        // Results view: non-matches recede INTO the near-black void — keep
+        // their hue (no gray lerp; that read as mud) and pull brightness way
+        // down. Against this backdrop that's visually equivalent to lowering
+        // opacity, without the depth-write holes true per-instance alpha
+        // punches in the edge web behind translucent spheres.
+        // Path / tag-filter dimming is softer: half the resting FLOOR, so even
+        // the least important undimmed node is twice as bright as a dimmed one.
+        light = spotlightActive && !matchingIds.has(node.id) ? 0.15 : DIMMED_BRIGHTNESS;
+      }
+      // Focus mode opacity (but don't dim path nodes)
+      if (!isInPath) light *= focusOpacity;
+      // The darker of the two, not both: a selection taking over from a recall
+      // must not black the scene out on the way.
+      light = Math.min(light, steppedBack);
+      // A memory the backdrop lights stands out whatever else dims it: it is what
+      // the scene stepped back for.
+      if (lit > 0) light += (Math.max(SPOTLIT_BRIGHTNESS, resting) - light) * lit;
+      tempColor.multiplyScalar(light);
       // Detail view: lift off-focus search matches back toward the accent so they
       // stay visible markers instead of sinking into the selection-focus dim.
       // Applied AFTER focusOpacity so the depth-dim can't swallow them.
@@ -2922,9 +2910,8 @@ function LODLabels({
   useFrame(() => {
     const cameraPos = camera.position;
     const ap = animatedPositions.current;
-    // While a recall's results are named (RecallTitles), no others.
-    const titled =
-      activity.titles && (recallOpen || activity.recede(performance.now()) > 0);
+    // While memories are named by RecallTitles, no others.
+    const titled = (activity.titles && recallOpen) || activity.titlesUp(performance.now());
 
     const priorityNodes: SimulationNode[] = [];
     const nearbyNodes: { node: SimulationNode; distance: number }[] = [];

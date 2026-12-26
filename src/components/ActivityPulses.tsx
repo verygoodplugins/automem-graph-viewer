@@ -15,13 +15,19 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import type { SimulationNode } from '@/lib/types'
-import { activity, MAX_PULSES } from '@/lib/activity'
+import { activity, MAX_PULSES, travel } from '@/lib/activity'
 import { edgeControlPoint, edgePairKey } from '@/lib/edgeArc'
 
 /** Points per pulse: a head plus a fading tail. */
 const TRAIL = 8
-/** Gap between trail points, in curve-parameter units (0..1 along the edge). */
-const TRAIL_SPACING = 0.024
+/**
+ * How far each trail point is behind the one before, as a share of the travel
+ * TIME: the trail bunches up while the dot is slow and stretches as it speeds up.
+ */
+const TRAIL_LAG = 0.018
+/** The dot fades in as it leaves and out as it lands, over this share of its time. */
+const LAUNCH = 0.12
+const LANDING = 0.08
 /** Head sprite diameter in world units (nodes are ~1–4 across). */
 const HEAD_SIZE = 3.2
 /** Pushes the head past the bloom threshold so it reads as light, not a dot. */
@@ -186,11 +192,12 @@ export function ActivityPulses({
         pulse.rgb = [color.r, color.g, color.b]
       }
       const [r, g, b] = pulse.rgb
-      const launch = t < 0.06 ? t / 0.06 : 1
+      const fade = Math.min(1, t / LAUNCH, (1 - t) / LANDING)
 
       for (let k = 0; k < TRAIL; k++) {
-        const tk = t - k * TRAIL_SPACING
-        if (tk <= 0) break
+        const behind = t - k * TRAIL_LAG
+        if (behind <= 0) break
+        const tk = travel(behind)
         const u = 1 - tk
         const w0 = u * u
         const w1 = 2 * u * tk
@@ -200,7 +207,7 @@ export function ActivityPulses({
         pos[o + 1] = w0 * sy + w1 * ctrl[1] + w2 * ty
         pos[o + 2] = w0 * sz + w1 * ctrl[2] + w2 * tz
         const tail = 1 - k / TRAIL
-        const brightness = pulse.intensity * BRIGHTNESS * launch * tail * tail
+        const brightness = pulse.intensity * BRIGHTNESS * fade * tail * tail
         col[o] = r * brightness
         col[o + 1] = g * brightness
         col[o + 2] = b * brightness

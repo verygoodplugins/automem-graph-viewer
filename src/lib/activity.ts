@@ -2,12 +2,16 @@
  * Activity bus — the single "fire" primitive behind every animation that means
  * "something just happened to this memory".
  *
- * Two shapes, both borrowed from how neurons are filmed rather than drawn (a
- * third, the backdrop, is what they are seen against):
- *  - a NODE FIRE: brightness jumps almost instantly and fades slowly (the
- *    calcium-imaging envelope — fast rise, long decay);
+ * The shapes, borrowed from how neurons are filmed rather than drawn:
+ *  - a NODE FIRE: brightness swells and fades slowly (the calcium-imaging
+ *    envelope — quick rise, long decay);
  *  - an EDGE PULSE: a dot travels ONE way along an edge and lights the node it
  *    lands on;
+ *  - a LINK TRACE: the light that dot draws behind it. The link stays lit for as
+ *    long as the trace holds, so where the activity went can still be read once
+ *    it has passed;
+ *  - a BIRTH: a memory grows in at a set moment, and the links that came with it
+ *    can draw themselves in (`growth`) instead of being there at once;
  *  - a BACKDROP: for a moment, everything but a set of memories steps back, so
  *    a flash that is a few memories out of thousands can be seen at all.
  *
@@ -41,12 +45,12 @@ export const LIVE_RECALL_GROUP = 'live-recall'
 /** Everything the live stream fires. Pause holds these. */
 export const LIVE_GROUPS = [LIVE_GROUP, LIVE_RECALL_GROUP] as const
 
-/** Linear attack: how long a node takes to reach full brightness. */
-export const FIRE_ATTACK_MS = 90
+/** How long a node takes to swell to full brightness. */
+export const FIRE_ATTACK_MS = 240
 /** Exponential decay time constant after the attack. */
-export const FIRE_DECAY_MS = 900
+export const FIRE_DECAY_MS = 1500
 /** After this the tail is under ~1% — the fire is pruned. */
-export const FIRE_LIFETIME_MS = 4200
+export const FIRE_LIFETIME_MS = 7200
 /** Overlapping fires add up, but never past this. */
 const MAX_LEVEL = 1.6
 /** A node can hold a few staged fires (ripple + live event); more is noise. */
@@ -54,15 +58,31 @@ const MAX_FIRES_PER_NODE = 4
 /** Hard cap on simultaneously tracked pulses (the renderer's pool size). */
 export const MAX_PULSES = 400
 
-const DEFAULT_PULSE_MS = 520
+const DEFAULT_PULSE_MS = 1100
+/** A landing dot lights its target this long before it stops, so the two meet. */
+const IGNITE_LEAD_MS = 120
+
+/** Hard cap on traces, however many links a ripple reaches. */
+export const MAX_TRACES = 900
+/** How long a trace takes to fade once its hold is over, or when it is let go. */
+const TRACE_OUT_MS = 1600
+const TRACE_RELEASE_MS = 700
+/** A new link cut short (cancelled) finishes drawing itself in this fast. */
+const GROWTH_FINISH_MS = 400
+
+/** How long the fresh end of a trace takes to settle once it has arrived. */
+export const TRACE_COOL_MS = 1200
+
+/** How long a memory takes to grow in. */
+export const BIRTH_MS = 1800
 
 /** How long a backdrop takes to come up, and to go again. */
-export const BACKDROP_IN_MS = 300
-const BACKDROP_OUT_MS = 1000
+export const BACKDROP_IN_MS = 600
+const BACKDROP_OUT_MS = 1600
 /** Going early, because the user took up something else. */
-const BACKDROP_CANCEL_MS = 250
+const BACKDROP_CANCEL_MS = 400
 /** How long a memory takes to light once its turn comes. */
-const LIT_RISE_MS = 220
+const LIT_RISE_MS = 500
 
 interface NodeFire {
   at: number
@@ -89,6 +109,39 @@ export interface EdgePulse {
   pairKeys?: [string, string]
 }
 
+/** The light left on a link, drawn from `source` to `target` as a dot travels it. */
+export interface LinkTrace {
+  source: string
+  target: string
+  /** `linkKey(source, target)`: the renderer finds the drawn link by it. */
+  key: string
+  /** Start, on the group's clock. It reaches the target after `duration`. */
+  at: number
+  duration: number
+  /** End of the hold; `Infinity` holds until the group is cancelled. Fades after. */
+  until: number
+  intensity: number
+  group?: string
+  /** Let go: fades from the level and length it had. On the REAL clock, like a backdrop. */
+  released?: { at: number; reach: number; level: number }
+}
+
+/** A link that has just come into the graph and is still drawing itself in. */
+interface LinkGrowth {
+  /** The end it grows from. */
+  from: string
+  at: number
+  duration: number
+  /** Length it had at `at` (a growth cut short carries on from there). */
+  start: number
+  group?: string
+}
+
+interface Birth {
+  at: number
+  group?: string
+}
+
 export interface FireOptions {
   delayMs?: number
   intensity?: number
@@ -101,13 +154,41 @@ export interface PulseOptions extends FireOptions {
   color?: string
   /** Light the target when the pulse lands (default true). */
   igniteTarget?: boolean
+  /** Leave the link lit behind the dot. */
+  trace?: TraceOptions
 }
 
-/** 0 → 1 → 0: fast rise, slow decay. `elapsedMs` < 0 (not started) is 0. */
+export interface TraceOptions {
+  /** How long the whole link stays lit once drawn. `Infinity`: until cancelled. */
+  holdMs: number
+  /** Default: the pulse's own. */
+  intensity?: number
+  /**
+   * The link itself is new: it is drawn only as far as the dot has come. Only
+   * for a pair with no other link, which would vanish until the dot has passed.
+   */
+  grows?: boolean
+}
+
+/** 0 → 1 → 0: quick rise, slow decay. `elapsedMs` < 0 (not started) is 0. */
 export function fireEnvelope(elapsedMs: number): number {
   if (elapsedMs <= 0) return 0
-  if (elapsedMs < FIRE_ATTACK_MS) return elapsedMs / FIRE_ATTACK_MS
+  if (elapsedMs < FIRE_ATTACK_MS) return smooth(elapsedMs / FIRE_ATTACK_MS)
   return Math.exp(-(elapsedMs - FIRE_ATTACK_MS) / FIRE_DECAY_MS)
+}
+
+/**
+ * Where along a link something that set out is, 0..1, `t` being the share of its
+ * time gone. It gathers pace and slows into the memory it reaches. The dot, its
+ * trace and a growing link all move by this, so they stay together.
+ */
+export function travel(t: number): number {
+  return 0.5 - 0.5 * Math.cos(Math.PI * clamp01(t))
+}
+
+/** One key per pair of memories, whichever way round. */
+export function linkKey(a: string, b: string): string {
+  return a < b ? `${a}\n${b}` : `${b}\n${a}`
 }
 
 /** For a moment, everything but these memories steps back. */
@@ -120,7 +201,11 @@ export interface Backdrop {
   /** Start and end of the hold, on the group's clock. It eases out after. */
   at: number
   until: number
+  /** Another one waiting may cut the hold short, but not before this. */
+  yieldAt: number
   group?: string
+  /** Names its memories even while the ticker's own text is hidden. */
+  titles?: boolean
   /**
    * When the next backdrop of the group comes up. This one's memories go out as
    * it does, and stay out whatever becomes of it: two sets lit at once would not
@@ -138,11 +223,20 @@ export interface Backdrop {
 export interface BackdropOptions {
   delayMs?: number
   holdMs: number
+  /** The least it holds when another is waiting (`yieldBackdrops`). Default: all of it. */
+  minHoldMs?: number
   group?: string
+  /**
+   * Name its memories whatever `activity.titles` says: the user asked for these
+   * themselves. Never for something the stream brought up.
+   */
+  titles?: boolean
 }
 
-const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x)
-const smooth = (x: number) => {
+function clamp01(x: number): number {
+  return x < 0 ? 0 : x > 1 ? 1 : x
+}
+function smooth(x: number): number {
   const c = clamp01(x)
   return c * c * (3 - 2 * c)
 }
@@ -166,9 +260,18 @@ class ActivityBus {
   /** Backdrops up or waiting, oldest first. The renderer reads them through the methods below. */
   backdrops: Backdrop[] = []
 
+  /** Links lit, or about to be. Read through `traceReach` and `traceLevel`. */
+  traces: LinkTrace[] = []
+
+  /** New links still drawing themselves in, by `linkKey`. Not in here = drawn whole. */
+  private growths = new Map<string, LinkGrowth>()
+  /** Memories growing in, or waiting to. Not in here = simply there. */
+  private births = new Map<string, Birth>()
+
   /**
    * prefers-reduced-motion: no travelling dots and no scale bump — a pulse
-   * degrades to a soft fade on the node it would have landed on.
+   * degrades to a soft fade on the node it would have landed on, and a trace
+   * fades in whole.
    */
   reducedMotion = false
 
@@ -180,32 +283,40 @@ class ActivityBus {
     this.notify()
   }
 
-  /** Nothing queued or playing — renderers can skip their per-node lookups. */
-  get idle(): boolean {
-    return this.fireCount === 0 && this.pulses.length === 0 && this.backdrops.length === 0
-  }
-
   get nodesIdle(): boolean {
     return this.fireCount === 0
   }
 
+  /** Any memory growing in or waiting to: renderers skip `age` otherwise. */
+  get birthsPending(): boolean {
+    return this.births.size > 0
+  }
+
+  /** Any link still drawing itself in: renderers skip `growth` otherwise. */
+  get growing(): boolean {
+    return this.growths.size > 0
+  }
+
   /**
    * Something is still moving. A render-on-demand loop keeps itself awake
-   * while this is true; a scene where all that is left is held can rest.
+   * while this is true; a scene where all that is left is held can rest, and so
+   * can one with a trace that is drawn and just stays lit.
    */
   get animating(): boolean {
-    if (this.idle) return false
+    const runs = (group: string | undefined) => group === undefined || !this.held.has(group)
+    for (const p of this.pulses) if (runs(p.group)) return true
+    for (const b of this.backdrops) if (b.released || runs(b.group)) return true
+    for (const g of this.growths.values()) if (runs(g.group)) return true
+    for (const b of this.births.values()) if (runs(b.group)) return true
+    const now = performance.now()
+    for (const t of this.traces) {
+      if (t.released) return true
+      if (runs(t.group) && (t.until !== Infinity || now < t.at + t.duration + TRACE_COOL_MS)) return true
+    }
+    if (this.fireCount === 0) return false
     if (this.held.size === 0) return true
-    for (const p of this.pulses) {
-      if (p.group === undefined || !this.held.has(p.group)) return true
-    }
-    for (const b of this.backdrops) {
-      if (b.released || b.group === undefined || !this.held.has(b.group)) return true
-    }
     for (const list of this.fires.values()) {
-      for (const f of list) {
-        if (f.group === undefined || !this.held.has(f.group)) return true
-      }
+      for (const f of list) if (runs(f.group)) return true
     }
     return false
   }
@@ -247,9 +358,21 @@ class ActivityBus {
       if (b.group !== group || b.released) continue
       b.at += shift
       b.until += shift
+      b.yieldAt += shift
       if (b.handover !== undefined) b.handover += shift
       b.litAt = new Map(Array.from(b.litAt, ([id, at]) => [id, at + shift]))
     }
+    for (const t of this.traces) {
+      if (t.group !== group || t.released) continue
+      t.at += shift
+      t.until += shift
+    }
+    this.growths.forEach((g) => {
+      if (g.group === group) g.at += shift
+    })
+    this.births.forEach((b) => {
+      if (b.group === group) b.at += shift
+    })
     this.notify()
   }
 
@@ -287,7 +410,17 @@ class ActivityBus {
     const intensity = opts.intensity ?? 1
 
     if (opts.igniteTarget !== false) {
-      this.fireNode(target, { delayMs: delayMs + duration, intensity, group: opts.group })
+      const lead = Math.min(IGNITE_LEAD_MS, duration / 4)
+      this.fireNode(target, { delayMs: delayMs + duration - lead, intensity, group: opts.group })
+    }
+    if (opts.trace) {
+      this.traceLink(source, target, {
+        delayMs,
+        durationMs: duration,
+        intensity,
+        ...opts.trace,
+        group: opts.group,
+      })
     }
     if (this.reducedMotion) return
 
@@ -305,6 +438,104 @@ class ActivityBus {
       group: opts.group,
     })
     this.notify()
+  }
+
+  /**
+   * Light a link from `source` to `target` and leave it lit for `holdMs`, with or
+   * without a dot (see `firePulse`). Like a dot, it only shows on a link that is
+   * drawn.
+   */
+  traceLink(source: string, target: string, opts: TraceOptions & Omit<PulseOptions, 'trace'>): void {
+    if (!source || !target || source === target) return
+    const duration = opts.durationMs ?? DEFAULT_PULSE_MS
+    const at = this.timeFor(opts.group, performance.now()) + (opts.delayMs ?? 0)
+    const key = linkKey(source, target)
+    if (opts.grows) this.growths.set(key, { from: source, at, duration, start: 0, group: opts.group })
+    if (this.traces.length < MAX_TRACES) {
+      this.traces.push({
+        source,
+        target,
+        key,
+        at,
+        duration,
+        until: at + duration + opts.holdMs,
+        intensity: opts.intensity ?? 1,
+        group: opts.group,
+      })
+    }
+    this.notify()
+  }
+
+  /** How much of the link is lit, 0..1 from its source. */
+  traceReach(t: LinkTrace, now: number): number {
+    if (t.released) return t.released.reach
+    const elapsed = this.timeFor(t.group, now) - t.at
+    if (this.reducedMotion) return elapsed > 0 ? 1 : 0
+    return travel(elapsed / t.duration)
+  }
+
+  /** How bright, 0..`intensity`. */
+  traceLevel(t: LinkTrace, now: number): number {
+    if (t.released) {
+      return t.released.level * (1 - smooth((now - t.released.at) / TRACE_RELEASE_MS))
+    }
+    const time = this.timeFor(t.group, now)
+    if (time <= t.at) return 0
+    const rise = this.reducedMotion ? smooth((time - t.at) / t.duration) : 1
+    const fall = time <= t.until ? 1 : 1 - smooth((time - t.until) / TRACE_OUT_MS)
+    return t.intensity * rise * fall
+  }
+
+  /**
+   * How fresh the light is, 1 while it is being drawn and 0 once it has settled:
+   * the drawing end is brighter than what lies behind it.
+   */
+  traceHeat(t: LinkTrace, now: number): number {
+    if (t.released) return 0
+    const arrived = this.timeFor(t.group, now) - t.at - t.duration
+    return 1 - smooth(arrived / TRACE_COOL_MS)
+  }
+
+  /**
+   * A new link that is still drawing itself in: how far it has come, from which
+   * end. Null once it is whole, as is every link nobody asked to grow, so a
+   * growth that is lost (Undo, a cleared bus) can never leave a link missing.
+   */
+  growth(key: string, now: number): { from: string; reach: number } | null {
+    const g = this.growths.get(key)
+    if (!g) return null
+    const t = (this.timeFor(g.group, now) - g.at) / g.duration
+    if (t >= 1) {
+      this.growths.delete(key)
+      return null
+    }
+    // Reduced motion: it is just there when the memory at its far end is.
+    const gone = this.reducedMotion ? 0 : travel(t)
+    return { from: g.from, reach: g.start + (1 - g.start) * gone }
+  }
+
+  /**
+   * Let a memory that joins the graph grow in, `delayMs` from now. Call it before
+   * the memory is added: the first frame that has it must know to wait.
+   */
+  bear(id: string, opts: { delayMs?: number; group?: string } = {}): void {
+    if (!id) return
+    const at = this.timeFor(opts.group, performance.now()) + (opts.delayMs ?? 0)
+    this.births.set(id, { at, group: opts.group })
+    this.notify()
+  }
+
+  /**
+   * Time since a memory began to grow in, ms. Negative: it has not yet, and must
+   * not be seen. Null: it has long been there.
+   */
+  age(id: string, now: number): number | null {
+    const birth = this.births.get(id)
+    if (!birth) return null
+    const age = this.timeFor(birth.group, now) - birth.at
+    if (age < BIRTH_MS) return age
+    this.births.delete(id)
+    return null
   }
 
   /**
@@ -330,9 +561,32 @@ class ActivityBus {
       litAt: new Map(lit.map(({ id, delayMs }) => [id, start + delayMs])),
       at,
       until: at + opts.holdMs,
+      yieldAt: at + Math.min(opts.holdMs, opts.minHoldMs ?? opts.holdMs),
       group: opts.group,
+      titles: opts.titles,
     })
     this.notify()
+  }
+
+  /**
+   * Another backdrop of `group` is about to be opened: those before it end as
+   * soon as they may. Ask `heldUntil` after this.
+   */
+  yieldBackdrops(group: string): void {
+    const now = this.timeFor(group, performance.now())
+    for (const b of this.backdrops) {
+      if (b.group === group && !b.released) b.until = Math.min(b.until, Math.max(b.yieldAt, now))
+    }
+  }
+
+  /** Whether the memories a backdrop lights are named. */
+  isTitled(b: Backdrop): boolean {
+    return this.titles || b.titles === true
+  }
+
+  /** A backdrop that names its memories is up: other labels make room. */
+  titlesUp(now: number): boolean {
+    return this.backdrops.some((b) => this.isTitled(b) && this.backdropLevel(b, now) > 0)
   }
 
   /** When the last backdrop of `group` stops holding, on its clock. 0 if none is. */
@@ -389,7 +643,7 @@ class ActivityBus {
     const t = b.released ? b.released.lit : this.timeFor(b.group, now)
     return (
       this.backdropLevel(b, now) *
-      clamp01((t - litAt) / LIT_RISE_MS) *
+      smooth((t - litAt) / LIT_RISE_MS) *
       beforeHandover(b.handover, t)
     )
   }
@@ -436,6 +690,16 @@ class ActivityBus {
           : this.timeFor(b.group, now) - b.until < BACKDROP_OUT_MS,
       )
     }
+    if (this.traces.length > 0) {
+      this.traces = this.traces.filter((t) =>
+        t.released
+          ? now - t.released.at < TRACE_RELEASE_MS
+          : this.timeFor(t.group, now) - t.until < TRACE_OUT_MS,
+      )
+    }
+    // Reading one that is over drops it.
+    this.growths.forEach((_, key) => this.growth(key, now))
+    this.births.forEach((_, id) => this.age(id, now))
     if (this.fireCount > 0) {
       this.fires.forEach((list, id) => this.pruneList(id, list, now))
     }
@@ -447,7 +711,11 @@ class ActivityBus {
    * on its own — cutting it would snap the scene dark in a single frame. The
    * exception is a node `cut` picks: one that must not stay lit, because a
    * filter just took it out of the light. Its backdrop goes with it, unless
-   * `cut` leaves some of its memories lit.
+   * `cut` leaves some of its memories lit. Its traces fade from where they are.
+   *
+   * What was still to come into the graph comes in now: memories grow in and new
+   * links finish drawing, on the real clock, because the group's may be held.
+   * They are part of the graph, whatever became of the animation.
    */
   cancelGroup(group: string, cut?: (id: string) => boolean): void {
     const realNow = performance.now()
@@ -464,6 +732,24 @@ class ActivityBus {
       return true
     })
     this.pulses = this.pulses.filter((p) => p.group !== group)
+    this.traces = this.traces.filter((t) => {
+      if (t.group !== group || t.released) return true
+      const level = this.traceLevel(t, realNow)
+      if (level <= 0) return false
+      t.released = { at: realNow, reach: this.traceReach(t, realNow), level }
+      return true
+    })
+    this.growths.forEach((g, key) => {
+      if (g.group !== group) return
+      const reach = this.growth(key, realNow)?.reach
+      if (reach === undefined) return
+      this.growths.set(key, { from: g.from, at: realNow, duration: GROWTH_FINISH_MS, start: reach })
+    })
+    this.births.forEach((b) => {
+      if (b.group !== group) return
+      b.at = realNow - Math.max(0, now - b.at)
+      b.group = undefined
+    })
     this.fires.forEach((list, id) => {
       let w = 0
       for (let i = 0; i < list.length; i++) {
@@ -486,6 +772,9 @@ class ActivityBus {
     this.fireCount = 0
     this.pulses = []
     this.backdrops = []
+    this.traces = []
+    this.growths.clear()
+    this.births.clear()
   }
 
   /** Called on every new fire/pulse — used to wake an on-demand render loop. */
