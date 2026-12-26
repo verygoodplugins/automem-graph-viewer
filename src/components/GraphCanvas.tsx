@@ -142,7 +142,12 @@ import {
 } from "../lib/importanceScale";
 import { drawnRadius, type ConnectionScale } from "../lib/connectionScale";
 import { NodeHalos } from "../lib/nodeHalos";
-import { SELECTION_RING, type LabelBoxes } from "../lib/overlayLabels";
+import {
+  SELECTION_RING,
+  isOnLetters,
+  type LabelBoxes,
+  type LabelText,
+} from "../lib/overlayLabels";
 import { MiniMap } from "./MiniMap";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 
@@ -2344,7 +2349,8 @@ function InstancedNodes({
   }, [nodes]);
 
   // What is on top under a DOM pointer event: a cluster label, which is drawn over
-  // every node, or else the nearest node. null = nothing there, undefined = the mesh cannot be
+  // every node, or else the nearest node, also where it shows through a gap in the
+  // label. null = nothing there, undefined = the mesh cannot be
   // tested yet. Hover and click share it, so what lights up is always what a
   // click acts on. The labels have no R3F handlers of their own: R3F fires those
   // later and without knowing about the nodes, so one click would do both.
@@ -2361,13 +2367,15 @@ function InstancedNodes({
       // The labels are only mounted while they are shown.
       const labels = clusterLabelsRef.current;
       raycaster.setFromCamera(ndc, camera);
-      if (labels) {
-        labels.updateMatrixWorld(true);
-        const label = raycaster.intersectObject(labels)[0];
-        if (label) return { node: null, cluster: label.object.userData.cluster };
-      }
       mesh.updateMatrixWorld(true);
       const hit = raycaster.intersectObject(mesh)[0];
+      if (labels) {
+        labels.updateMatrixWorld(true);
+        const label = raycaster
+          .intersectObject(labels)
+          .find((l) => !hit || isOnLetters(l.object as LabelText, l.point));
+        if (label) return { node: null, cluster: label.object.userData.cluster };
+      }
       if (!hit) return null;
       const node = nodeIndexMap.get(hit.instanceId ?? -1);
       return node ? { node, cluster: null } : null;

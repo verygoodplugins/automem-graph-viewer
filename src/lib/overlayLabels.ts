@@ -36,9 +36,14 @@ export const SELECTION_RING = { inner: 1.3, outer: 1.8, frontier: 2.4 } as const
 
 /** The parts of troika's text used here. `blockBounds` is there once it is laid out. */
 export type LabelText = THREE.Mesh & {
+  fontSize: number
   fillOpacity: number
   outlineOpacity: number
-  textRenderInfo?: { blockBounds: [number, number, number, number] } | null
+  textRenderInfo?: {
+    blockBounds: [number, number, number, number]
+    /** x0, y0, x1, y1 of one glyph after the other. */
+    glyphBounds?: ArrayLike<number>
+  } | null
 }
 
 export interface Box {
@@ -90,6 +95,29 @@ export function toScreen(
 }
 
 const center = new THREE.Vector3()
+
+/**
+ * Whether a point on a text's plane, in world space, is on its letters or right
+ * next to them. A raycast hits the whole block, and what is behind a gap in it can
+ * be seen, so it can be pointed at too.
+ */
+export function isOnLetters(text: LabelText, point: THREE.Vector3): boolean {
+  const glyphs = text.textRenderInfo?.glyphBounds
+  if (!glyphs) return true
+  const { x, y } = text.worldToLocal(center.copy(point))
+  const near = text.fontSize * 0.15
+  for (let i = 0; i + 3 < glyphs.length; i += 4) {
+    if (
+      x > glyphs[i] - near &&
+      x < glyphs[i + 2] + near &&
+      y > glyphs[i + 1] - near &&
+      y < glyphs[i + 3] + near
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 /** Where a text that faces the camera is on screen. Null while it is not laid out, or behind. */
 export function textBox(

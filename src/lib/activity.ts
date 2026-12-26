@@ -454,9 +454,18 @@ class ActivityBus {
     if (opts.grows) this.growths.set(key, { from: source, at, duration, start: 0, group: opts.group })
     if (this.traces.length >= MAX_TRACES) {
       // Full of what the last selection left behind: that is on its way out, and
-      // this may be here to stay. The first one released has faded the most.
-      const fading = this.traces.findIndex((t) => t.released)
-      if (fading >= 0) this.traces.splice(fading, 1)
+      // this may be here to stay. The one that has faded the most makes way.
+      const now = performance.now()
+      let faintest = -1
+      let least = Infinity
+      this.traces.forEach((t, i) => {
+        const level = t.released ? this.traceLevel(t, now) : Infinity
+        if (level < least) {
+          least = level
+          faintest = i
+        }
+      })
+      if (faintest >= 0) this.traces.splice(faintest, 1)
     }
     if (this.traces.length < MAX_TRACES) {
       this.traces.push({
