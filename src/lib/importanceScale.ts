@@ -1,10 +1,11 @@
 /**
- * Importance, relative to what is loaded.
+ * Light: how important a memory is, relative to what is loaded.
  *
- * Size and resting glow are meant to rank memories against each other. The
- * raw 0..1 importance cannot do that on a real store: the overview is the top
- * slice by importance, so 2,000 memories out of 15,000 can all sit between
- * 0.90 and 1.00 and every node comes out the same size and brightness.
+ * Resting light is meant to rank memories against each other (size is how
+ * connected they are, see lib/connectionScale). The raw 0..1 importance cannot
+ * do that on a real store: the overview is the top slice by importance, so 2,000
+ * memories out of 15,000 can all sit between 0.90 and 1.00 and every node comes
+ * out equally bright.
  *
  * So the scale is the overview's own range. The lowest importance the
  * overview loaded maps to 0, the highest to 1, linearly, and anything merged
@@ -53,10 +54,23 @@ export function relativeImportance(
   return t < 0 ? 0 : t > 1 ? 1 : t
 }
 
+/** Resting light of the least important memory in view. Dimming goes below it. */
+export const RESTING_BRIGHTNESS_FLOOR = 0.5
+/** And of the most important one. Below a search match (2.0), which must stand out. */
+const RESTING_BRIGHTNESS_TOP = 1.9
+/** Below 1: more of the contrast goes to the lower half, where most of an overview sits. */
+const RESTING_CURVE = 0.8
+
 /**
- * Size multiplier on a node's radius: 0.7x at the bottom of the range, 1x in
- * the middle, 1.3x at the top (the three dots in the legend).
+ * Resting light for a `relativeImportance()`. The eye compares light by ratio, so
+ * the scale is one of ratios: a real overview holds a few round importances (0.90,
+ * 0.92, 0.95, 1.00), and each is drawn at least 1.4 times as bright as the one
+ * below it. Adding light instead (a square law, before) left the lower ones alike.
  */
-export function importanceSizeFactor(relative: number): number {
-  return 0.7 + 0.6 * relative
+export function restingBrightness(relative: number): number {
+  const i = relative > 1 ? 1 : relative > 0 ? relative : 0
+  return (
+    RESTING_BRIGHTNESS_FLOOR *
+    Math.pow(RESTING_BRIGHTNESS_TOP / RESTING_BRIGHTNESS_FLOOR, Math.pow(i, RESTING_CURVE))
+  )
 }
