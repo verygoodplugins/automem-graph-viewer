@@ -84,7 +84,12 @@ export function useTagCloud({
     })
 
     // Convert to array and calculate frequencies
-    const maxCount = Math.max(...Array.from(tagMap.values()).map((t) => t.count), 1)
+    // Not Math.max(...counts): a big overview can have more tags than a function
+    // call takes arguments.
+    let maxCount = 1
+    tagMap.forEach((t) => {
+      if (t.count > maxCount) maxCount = t.count
+    })
 
     const tagArray: TagData[] = Array.from(tagMap.entries())
       .map(([tag, data]) => {

@@ -27,6 +27,8 @@ interface LiveActivityPanelProps {
   snapshotKey: unknown
   minImportance: number
   types: readonly string[]
+  /** How many memories the overview was asked for. */
+  overviewSize: number
   /** Memories a ticker row may select: in view and not hidden. */
   selectableIds: ReadonlySet<string>
   /** The selected memory, however it was selected. */
@@ -51,6 +53,7 @@ export function LiveActivityPanel({
   snapshotKey,
   minImportance,
   types,
+  overviewSize,
   selectableIds,
   selectedId,
   onSelectNode,
@@ -106,6 +109,7 @@ export function LiveActivityPanel({
     snapshotKey,
     minImportance,
     types,
+    overviewSize,
     drawnIds,
     sceneTaken,
     focusKey,
