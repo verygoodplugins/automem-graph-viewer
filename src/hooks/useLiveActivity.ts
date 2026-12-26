@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { connectActivityStream, type StreamEvent, type StreamStatus } from '@/api/stream'
-import { fetchGraphNeighbors, getSnapshotCap } from '@/api/client'
+import { DEFAULT_OVERVIEW_SIZE, fetchGraphNeighbors } from '@/api/client'
 import { activity, linkKey, LIVE_GROUP, LIVE_GROUPS } from '@/lib/activity'
 import { LIVE_LEAD_MS, LIVE_LINK_MS } from '@/lib/choreography'
 import { currentRelationType, getEdgeStyle } from '@/lib/edgeStyles'
@@ -55,11 +55,11 @@ const MAX_PULLED_NEIGHBOURS = 4
 /** How long an id we just appended counts as in view before a render confirms it. */
 const LANDED_TTL_MS = 5000
 /**
- * Live growth is bounded by an absolute ceiling, not by how big the overview
- * happens to be: past `getSnapshotCap() + LIVE_HEADROOM` nodes no more
- * neighbours are pulled in, and past cap + 2×headroom a new memory is only
- * listed, not drawn. The physics runs on the main thread; an always-on stream
- * must not be able to walk the graph past what it can simulate.
+ * Live growth is bounded by what the user chose to load, or the default size
+ * when that is more: past it plus LIVE_HEADROOM no more neighbours are pulled
+ * in, and past 2×headroom a new memory is only listed, not drawn. The physics
+ * runs on the main thread; an always-on stream must not be able to walk the
+ * graph past what it can simulate.
  */
 const LIVE_HEADROOM = 300
 /** `/graph/neighbors` requests in flight at once (a resume can queue hundreds). */
@@ -96,6 +96,8 @@ export interface LiveActivityOptions {
   /** Server-side filters the overview was loaded with; arrivals honour them. */
   minImportance: number
   types: readonly string[]
+  /** How many memories the overview was asked for: live growth stops a little above it. */
+  overviewSize: number
   /** Memories that are drawn and not dimmed by a filter: what an event may light. */
   drawnIds: ReadonlySet<string>
   /** A search or a path has the scene. */
@@ -118,6 +120,7 @@ interface WiringContext {
   snapshotKey: unknown
   minImportance: number
   types: readonly string[]
+  overviewSize: number
   paused: boolean
 }
 
@@ -239,7 +242,9 @@ function createLiveWiring(ctx: () => WiringContext) {
     })
     return ids.size + landed.size + reserved
   }
-  const hasRoomForArrival = () => size() < getSnapshotCap() + LIVE_HEADROOM * 2
+  const softLimit = () => Math.max(ctx().overviewSize, DEFAULT_OVERVIEW_SIZE) + LIVE_HEADROOM
+  const hardLimit = () => softLimit() + LIVE_HEADROOM
+  const hasRoomForArrival = () => size() < hardLimit()
 
   const passesFilters = (type: string | null, importance: number | null) => {
     const { minImportance, types } = ctx()
@@ -400,7 +405,7 @@ function createLiveWiring(ctx: () => WiringContext) {
       // grown since (a manual expansion). The ceiling is absolute, so it is
       // checked again here, without counting this job's own reservation.
       const others = size() - (arriving.has(job.id) ? 1 : 0)
-      if (others >= getSnapshotCap() + LIVE_HEADROOM * 2) return false
+      if (others >= hardLimit()) return false
     }
 
     const nodes: RawNode[] = centerInView ? [] : [center]
@@ -412,10 +417,7 @@ function createLiveWiring(ctx: () => WiringContext) {
       removed.delete(center.id) // named by an event: it is welcome back
     }
 
-    let pullBudget = Math.min(
-      MAX_PULLED_NEIGHBOURS,
-      getSnapshotCap() + LIVE_HEADROOM - size(),
-    )
+    let pullBudget = Math.min(MAX_PULLED_NEIGHBOURS, softLimit() - size())
     for (const n of res.graph_neighbors) {
       if (!n.id || keep.has(n.id)) continue
       if (inView(n.id)) {
@@ -647,6 +649,7 @@ export function useLiveActivity({
   snapshotKey,
   minImportance,
   types,
+  overviewSize,
   drawnIds,
   sceneTaken,
   focusKey,
@@ -657,8 +660,9 @@ export function useLiveActivity({
 
   // Latest props for the long-lived stream callbacks (the connection must not
   // be torn down and rebuilt every time the graph or a filter changes).
-  const latest = useRef<WiringContext>({ graph, snapshotKey, minImportance, types, paused })
-  latest.current = { graph, snapshotKey, minImportance, types, paused }
+  const context: WiringContext = { graph, snapshotKey, minImportance, types, overviewSize, paused }
+  const latest = useRef(context)
+  latest.current = context
 
   const wiringRef = useRef<ReturnType<typeof createLiveWiring> | null>(null)
   if (wiringRef.current === null) wiringRef.current = createLiveWiring(() => latest.current)

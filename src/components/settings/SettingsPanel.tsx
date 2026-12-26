@@ -4,6 +4,7 @@ import { SettingsSection } from './SettingsSection'
 import { SliderControl } from './SliderControl'
 import { RangeSliderControl } from './RangeSliderControl'
 import { ToggleControl } from './ToggleControl'
+import { DEFAULT_OVERVIEW_SIZE, MAX_OVERVIEW_SIZE } from '../../api/client'
 import { getEdgeStyle } from '../../lib/edgeStyles'
 import type {
   ForceConfig,
@@ -15,6 +16,8 @@ import type {
   MemoryType,
   FilterState,
 } from '../../lib/types'
+
+const OVERVIEW_SIZES = [500, 1000, DEFAULT_OVERVIEW_SIZE, 5000, 10000, MAX_OVERVIEW_SIZE]
 
 const MEMORY_TYPES: MemoryType[] = [
   'Decision', 'Pattern', 'Preference', 'Style',
@@ -35,6 +38,8 @@ interface SettingsPanelProps {
   // Filter state
   filters: FilterState
   onFiltersChange: (filters: Partial<FilterState>) => void
+  /** Memories in the whole store, once known. */
+  storeSize?: number
   typeColors?: Record<string, string>
   // Force configuration
   forceConfig: ForceConfig
@@ -85,6 +90,7 @@ export function SettingsPanel({
   onClose,
   filters,
   onFiltersChange,
+  storeSize,
   typeColors = {},
   forceConfig,
   onForceConfigChange,
@@ -209,32 +215,35 @@ export function SettingsPanel({
           />
 
           <div className="space-y-1.5">
-            <label className="text-xs text-ink-3">Overview size</label>
-            <div className="flex gap-1">
-              {/* Surface the hidden `?cap=` override value as a button so a
-                  no-cap test session can re-select it after toggling presets. */}
-              {Array.from(new Set([500, 1000, 2000, filters.maxNodes]))
-                .filter((n) => n > 0)
+            <div id="overview-size" className="text-xs text-ink-3">
+              Memories to show
+            </div>
+            <div role="group" aria-labelledby="overview-size" className="grid grid-cols-3 gap-1">
+              {/* A size from `?cap=` gets a button too, so it can be picked again. */}
+              {Array.from(new Set([...OVERVIEW_SIZES, filters.maxNodes]))
                 .sort((a, b) => a - b)
                 .map((n) => (
                 <button
                   key={n}
                   onClick={() => onFiltersChange({ maxNodes: n })}
+                  aria-pressed={filters.maxNodes === n}
                   className={`
-                    flex-1 py-1 text-xs rounded transition-colors
+                    py-1 text-xs rounded transition-colors
                     ${filters.maxNodes === n
                       ? 'bg-accent text-void'
                       : 'bg-white/5 text-ink-3 hover:bg-white/10'
                     }
                   `}
                 >
-                  {n.toLocaleString()}
+                  {n === MAX_OVERVIEW_SIZE && !(storeSize && storeSize > n) ? 'All' : n.toLocaleString()}
                 </button>
               ))}
             </div>
             <p className="text-[10px] leading-tight text-ink-3">
               Loads the most important memories first. Click any node to expand
               its full neighborhood.
+              {filters.maxNodes > DEFAULT_OVERVIEW_SIZE &&
+                ' A bigger graph takes longer to settle and wants a fast machine.'}
             </p>
           </div>
         </SettingsSection>

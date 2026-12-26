@@ -21,7 +21,9 @@ import { normalizeNode } from './lib/normalizeNode'
 import { getDefaultHandBridgeUrl } from './lib/handBridge'
 import {
   fetchGraphNeighbors,
-  getSnapshotCap,
+  DEFAULT_OVERVIEW_SIZE,
+  initialOverviewSize,
+  saveOverviewSize,
   getConnectionInfo,
   isAuthErrorMessage,
 } from './api/client'
@@ -281,10 +283,7 @@ export default function App() {
   const [filters, setFilters] = useState<FilterState>({
     types: [],
     importanceRange: [0.3, 1],
-    // Defaults to 2000; honors the hidden `?cap=`/localStorage override so a
-    // no-cap test session actually requests that many nodes, not just lifts
-    // the client clamp.
-    maxNodes: getSnapshotCap(),
+    maxNodes: initialOverviewSize(),
   })
   const [hasSetDefaultImportance, setHasSetDefaultImportance] = useState(false)
 
@@ -610,7 +609,8 @@ export default function App() {
 
   // One-click escape hatch from any persisted-settings tangle. Covers EVERY
   // setting the panel exposes — physics, display, clustering, relationship
-  // visibility, audio, and the tag AND/OR mode — so "Reset all" means all.
+  // visibility, audio, the tag AND/OR mode and how many memories to show, so
+  // "Reset all" means all.
   // (Filters are view state, not settings, and are deliberately untouched.)
   const { setEnabled: setSoundEnabled, setMasterVolume: setSoundVolume } = sound
   const { setFilterMode: setTagFilterMode } = tagCloud
@@ -623,6 +623,8 @@ export default function App() {
     setSoundEnabled(false)
     setSoundVolume(0.3)
     setTagFilterMode('OR')
+    setFilters(prev => ({ ...prev, maxNodes: DEFAULT_OVERVIEW_SIZE }))
+    saveOverviewSize(DEFAULT_OVERVIEW_SIZE)
   }, [
     setForceConfig,
     setDisplayConfig,
@@ -972,6 +974,7 @@ export default function App() {
 
   const handleFilterChange = useCallback((newFilters: Partial<FilterState>) => {
     setFilters(prev => ({ ...prev, ...newFilters }))
+    if (newFilters.maxNodes !== undefined) saveOverviewSize(newFilters.maxNodes)
   }, [])
 
   const handleForceConfigChange = useCallback((config: Partial<ForceConfig>) => {
@@ -1764,6 +1767,7 @@ export default function App() {
                   snapshotKey={data}
                   minImportance={filters.importanceRange[0]}
                   types={filters.types}
+                  overviewSize={filters.maxNodes}
                   selectableIds={tickerSelectableIds}
                   selectedId={selectedId}
                   onSelectNode={handleActivitySelect}
@@ -1988,6 +1992,7 @@ export default function App() {
           onClose={() => setSettingsPanelOpen(false)}
           filters={filters}
           onFiltersChange={handleFilterChange}
+          storeSize={data?.stats.total_nodes}
           typeColors={data?.meta?.type_colors}
           forceConfig={forceConfig}
           onForceConfigChange={handleForceConfigChange}

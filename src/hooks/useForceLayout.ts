@@ -39,6 +39,14 @@ const CLUSTER_CHARGE_DAMP = 0.1
 const CLUSTER_RADIAL_DAMP = 0
 // The settling loop stops here, so a simulation at or below this is at rest.
 const SETTLED_ALPHA = 0.01
+// Above this many memories one step of the simulation takes longer than a frame.
+// The layout then takes one step per frame instead of three, and judges distant
+// groups more coarsely (d3's theta, 0.9 by default), so the page still responds
+// while it settles. Well above the default overview, which live memories can
+// push a few hundred past its size.
+const LARGE_LAYOUT = 3000
+const LARGE_LAYOUT_THETA = 1.5
+const STEPS_PER_FRAME = 3
 
 interface UseForceLayoutOptions {
   nodes: GraphNode[]
@@ -259,13 +267,15 @@ function buildSimulation(
     )
     .force(
       'charge',
-      forceManyBody().strength((d: SimulationNode) =>
-        // Anchored nodes get damped charge so the cluster force can pull them
-        // into a tight lobe; everyone else keeps full repulsion.
-        hasAnchor && clusterAnchors!.has(d.id)
-          ? forceConfig.chargeStrength * CLUSTER_CHARGE_DAMP
-          : forceConfig.chargeStrength,
-      ),
+      forceManyBody()
+        .theta(simNodes.length > LARGE_LAYOUT ? LARGE_LAYOUT_THETA : 0.9)
+        .strength((d: SimulationNode) =>
+          // Anchored nodes get damped charge so the cluster force can pull them
+          // into a tight lobe; everyone else keeps full repulsion.
+          hasAnchor && clusterAnchors!.has(d.id)
+            ? forceConfig.chargeStrength * CLUSTER_CHARGE_DAMP
+            : forceConfig.chargeStrength,
+        ),
     )
     .force('center', forceCenter(0, 0, 0).strength(forceConfig.centerStrength))
     .force(
@@ -470,7 +480,8 @@ function computeLayout(
     settleAlpha = 1.0 // fresh overview / filter change
   }
 
-  const warmupTicks = gentleAppend ? 0 : 8
+  // These run before anything is drawn, so a large layout gets by with one.
+  const warmupTicks = gentleAppend ? 0 : simNodes.length > LARGE_LAYOUT ? 1 : 8
   simulation.alpha(1)
   for (let i = 0; i < warmupTicks; i++) {
     simulation.tick()
@@ -656,9 +667,8 @@ export function useForceLayout({
         return
       }
 
-      sim.tick()
-      sim.tick()
-      sim.tick()
+      const steps = sim.nodes().length > LARGE_LAYOUT ? 1 : STEPS_PER_FRAME
+      for (let i = 0; i < steps; i++) sim.tick()
       setLayoutTick((t) => t + 1)
 
       if (sim.alpha() > SETTLED_ALPHA) {

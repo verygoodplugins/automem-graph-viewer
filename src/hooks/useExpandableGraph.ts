@@ -11,7 +11,7 @@ import {
 /**
  * The live, growing in-memory graph that sits on top of the immutable snapshot.
  *
- * The TanStack-Query snapshot is a bounded overview (≤2,000 nodes). This reducer
+ * The TanStack-Query snapshot is a bounded overview (2,000 nodes by default). This reducer
  * lets the user grow that overview by expanding any node's neighborhood (fetched
  * via /graph/neighbors and merged here). Completeness comes from reachability-by-
  * exploration rather than loading the entire 10k–50k corpus at once.

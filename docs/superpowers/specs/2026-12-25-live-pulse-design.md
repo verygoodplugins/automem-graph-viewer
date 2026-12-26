@@ -204,7 +204,7 @@ Rules that keep it safe:
   types). They are checked against the fetched record when it lands, not only
   against the event.
 - Each wiring pulls at most 4 out-of-view neighbours. The cap is absolute:
-  `getSnapshotCap()` (2,000 unless overridden) plus 300 nodes and no more
+  the size picked in Settings (at least 2,000) plus 300 nodes and no more
   neighbours are pulled, plus 600 and a new memory is listed but not drawn.
   Memories still on their way count against it, and the ceiling is checked
   again when a record lands: a manual expansion can use the room up in between.

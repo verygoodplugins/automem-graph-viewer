@@ -135,38 +135,47 @@ export interface SnapshotParams {
 }
 
 /**
- * Default snapshot row ceiling. Historically this mirrored the server's
- * `min(limit, 2000)` hard cap; that server cap was lifted in automem PR #141
- * (the server now clamps at 50,000), so 2,000 stands for the *client-side*
- * limit — the main-thread physics wall (d3-force-3d + R3F on the UI thread).
- * It also keeps the client from ever emitting `limit=0`: older servers ran that
- * as Cypher `LIMIT 0` → zero rows (the "Select All loads nothing" bug), and the
- * current server reads it as "return everything", which is worse for a store
- * of 10k+ memories. Override via {@link getSnapshotCap}.
+ * How many memories the overview loads unless someone picks another size. The
+ * physics runs on the main thread, and this many settle in about five seconds.
+ * More is a choice in Settings.
  */
-export const MAX_SNAPSHOT = 2000
+export const DEFAULT_OVERVIEW_SIZE = 2000
 
 /**
- * Hidden escape hatch for testing larger graphs on powerful hardware now that
- * the server cap is gone (PR #141). Set `?cap=10000` in the URL (highest
- * priority) or `localStorage.automem_snapshot_cap = '10000'`. Anything missing,
- * non-numeric, or ≤ 0 falls back to {@link MAX_SNAPSHOT}. There is intentionally
- * no UI for this — past ~2k nodes the on-main-thread sim can stutter, so it's a
- * deliberate opt-in, not a default knob.
+ * The most the server returns for one overview, so this is what "All" asks for.
+ * Never ask with `limit=0`: servers before AutoMem PR #141 read it as "nothing".
  */
-export function getSnapshotCap(): number {
+export const MAX_OVERVIEW_SIZE = 50000
+
+const OVERVIEW_SIZE_KEY = 'automem_snapshot_cap'
+
+function overviewSize(raw: string | null): number | null {
+  // Floor before the check: 0.5 is above 0 and would still ask for 0.
+  const n = raw == null ? NaN : Math.floor(Number(raw))
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, MAX_OVERVIEW_SIZE) : null
+}
+
+/**
+ * The overview size to start with: `?cap=` for this visit, else the one picked
+ * last in this browser, else the default.
+ */
+export function initialOverviewSize(): number {
   try {
-    const fromUrl = new URLSearchParams(window.location.search).get('cap')
-    const fromStorage = window.localStorage.getItem('automem_snapshot_cap')
-    const raw = fromUrl ?? fromStorage
-    // Floor BEFORE the positivity check: a sub-unit cap like `0.5` would pass
-    // `n > 0` yet floor to 0, seeding limit=0 (empty on old servers, the whole
-    // store on current ones — see MAX_SNAPSHOT). Require
-    // the floored value to be >= 1.
-    const n = raw == null ? NaN : Math.floor(Number(raw))
-    return Number.isFinite(n) && n >= 1 ? n : MAX_SNAPSHOT
+    return (
+      overviewSize(new URLSearchParams(window.location.search).get('cap')) ??
+      overviewSize(window.localStorage.getItem(OVERVIEW_SIZE_KEY)) ??
+      DEFAULT_OVERVIEW_SIZE
+    )
   } catch {
-    return MAX_SNAPSHOT
+    return DEFAULT_OVERVIEW_SIZE
+  }
+}
+
+export function saveOverviewSize(size: number): void {
+  try {
+    window.localStorage.setItem(OVERVIEW_SIZE_KEY, String(size))
+  } catch {
+    // Best effort: without storage the choice lasts until the next reload.
   }
 }
 
@@ -177,12 +186,9 @@ function renameLegacyLinks(edges: GraphEdge[]): GraphEdge[] {
 export async function fetchGraphSnapshot(params: SnapshotParams = {}): Promise<GraphSnapshot> {
   const searchParams = new URLSearchParams()
 
-  // Treat 0 / missing / NaN as "use the cap," never the floor. A falsy or
-  // non-positive limit means "as much as allowed," not "nothing." The ceiling
-  // is the hidden override when present, else MAX_SNAPSHOT.
-  const cap = getSnapshotCap()
-  const requested = params.limit && params.limit > 0 ? params.limit : cap
-  searchParams.set('limit', String(Math.min(requested, cap)))
+  // Missing, 0 or NaN means the default size, never "nothing".
+  const requested = params.limit && params.limit > 0 ? params.limit : DEFAULT_OVERVIEW_SIZE
+  searchParams.set('limit', String(Math.min(requested, MAX_OVERVIEW_SIZE)))
   if (params.minImportance != null) searchParams.set('min_importance', String(params.minImportance))
   if (params.types?.length) searchParams.set('types', params.types.join(','))
   if (params.since) searchParams.set('since', params.since)
