@@ -24,7 +24,7 @@ import {
   useLayoutEffect,
 } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { OrbitControls, Text, Billboard, Stars } from "@react-three/drei";
+import { OrbitControls, Stars } from "@react-three/drei";
 import { EffectComposer, Bloom, Vignette } from "@react-three/postprocessing";
 import * as THREE from "three";
 import { useForceLayout } from "../hooks/useForceLayout";
@@ -53,6 +53,7 @@ import {
 } from "../hooks/useClusterDetection";
 import { ClusterBoundaries } from "./ClusterBoundaries";
 import { ClusterLabels } from "./ClusterLabels";
+import { NodeLabels } from "./NodeLabels";
 import { RecallTitles } from "./RecallTitles";
 
 interface NodeFocusState {
@@ -68,15 +69,15 @@ const SELECTION_DEFAULT_OPACITY = 0.15;
 //
 // The node material renders `emissive * vColor`, so a brighter per-instance
 // color = a brighter core = more bloom. Resting brightness is a function of
-// importance alone, on a squared curve so the two ends separate: an everyday
-// memory sits matte and BELOW the bloom threshold (hue without glow), a
-// high-importance one clears it and reads as a star.
+// importance alone (restingBrightness in lib/importanceScale): an everyday
+// memory sits matte and BELOW the bloom threshold (hue without glow), and only
+// the most important ones reach it.
 //
-// "Importance" here is RELATIVE to the loaded overview (lib/importanceScale):
-// a real store's overview is its top slice, 2,000 memories all between 0.90
-// and 1.00, and the raw value would paint every one of them the same. Bottom
-// of the loaded range -> 0.6x, middle -> ~0.93x, 0.8 -> ~1.43x, top -> 1.9x.
-// Size follows the same scale (importanceSizeFactor).
+// "Importance" here is RELATIVE to the loaded overview: a real store's overview
+// is its top slice, 2,000 memories all between 0.90 and 1.00, and the raw value
+// would paint every one of them the same. Bottom of the loaded range -> 0.5x,
+// 0.2 -> ~0.72x, middle -> ~1.08x, top -> 1.9x.
+// Size says something else: how connected a memory is (lib/connectionScale).
 //
 // Anything brighter than that is either transient ACTIVITY from the bus in
 // lib/activity.ts (a click's ripple, a found path, a live store/link/recall) or an
@@ -84,14 +85,6 @@ const SELECTION_DEFAULT_OPACITY = 0.15;
 // selection, path, search spotlight, arrival). Hue never decides what glows,
 // and there is no ambient "recent" shimmer — recency is shown by the node
 // actually firing when it is stored.
-const RESTING_BRIGHTNESS_FLOOR = 0.6;
-const RESTING_BRIGHTNESS_GAIN = 1.3;
-/** `relative` is relativeImportance(), 0..1 within the loaded overview. */
-function restingBrightness(relative: number): number {
-  const i = relative > 1 ? 1 : relative > 0 ? relative : 0;
-  return RESTING_BRIGHTNESS_FLOOR + RESTING_BRIGHTNESS_GAIN * i * i;
-}
-
 // Activity flash on a node (see lib/activity.ts for the envelope). The flash is
 // mostly LIGHT — a hot, near-white core well past the bloom threshold — with a
 // small swell so it also reads in performance mode, where there is no bloom.
@@ -139,10 +132,13 @@ import { ActivityPulses } from "./ActivityPulses";
 import { EDGE_SEGMENTS, edgePairKey, writeEdgeArc } from "../lib/edgeArc";
 import { activity, BIRTH_MS, linkKey, MAX_TRACES, type Backdrop } from "../lib/activity";
 import {
-  importanceSizeFactor,
+  RESTING_BRIGHTNESS_FLOOR,
   relativeImportance,
+  restingBrightness,
   type ImportanceRange,
 } from "../lib/importanceScale";
+import { drawnRadius, type ConnectionScale } from "../lib/connectionScale";
+import { SELECTION_RING, type LabelBoxes } from "../lib/overlayLabels";
 import { MiniMap } from "./MiniMap";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 
@@ -163,8 +159,6 @@ function useIPhoneUrl() {
 
 // Performance constants
 const SPHERE_SEGMENTS = 12; // Reduced from 32 - good enough for small spheres
-const LABEL_DISTANCE_THRESHOLD = 80; // Only show labels for nodes within this distance
-const MAX_VISIBLE_LABELS = 10; // Maximum labels to show at once (for LOD)
 
 interface GraphCanvasProps {
   nodes: GraphNode[];
@@ -197,8 +191,10 @@ interface GraphCanvasProps {
   // Ids merged by the most recent expansion — drives the arrival animation
   // (scale-up + emissive pulse for ~1.5s so the user SEES the graph grow).
   newNodeIds?: Set<string>;
-  // The importance range size and glow are drawn on (see lib/importanceScale).
+  // The importance range resting light is drawn on (see lib/importanceScale).
   importanceScale?: ImportanceRange | null;
+  // How connected each memory is: its size (see lib/connectionScale).
+  connectionScale?: ConnectionScale | null;
   // Unloaded-neighbor count for the selected node (the expansion frontier).
   // > 0 renders a dashed "+N more" ring: this node has more world to pull in.
   frontierCount?: number;
@@ -267,6 +263,7 @@ export function GraphCanvas({
   expansionAnchors,
   newNodeIds,
   importanceScale,
+  connectionScale,
   frontierCount = 0,
   searchTypeFilter,
   spotlightIds,
@@ -417,6 +414,7 @@ export function GraphCanvas({
           expansionAnchors={expansionAnchors}
           newNodeIds={newNodeIds}
           importanceScale={importanceScale}
+          connectionScale={connectionScale}
           frontierCount={frontierCount}
           searchTypeFilter={searchTypeFilter}
           spotlightIds={spotlightIds}
@@ -509,6 +507,7 @@ function Scene({
   expansionAnchors,
   newNodeIds,
   importanceScale,
+  connectionScale,
   frontierCount = 0,
   searchTypeFilter,
   spotlightIds,
@@ -1228,13 +1227,17 @@ function Scene({
   const isPresent = (id: string) =>
     isShown(id) && (activity.age(id, performance.now()) ?? 0) >= 0;
 
-  // The selection and frontier rings sit around the node as it is drawn, so
-  // they scale with it (see importanceSizeFactor).
-  const selectedSizeFactor = selectedLayoutNode
-    ? importanceSizeFactor(
-        relativeImportance(selectedLayoutNode.importance, importanceScale),
-      )
-    : 1;
+  // A memory as it is drawn. The rings, titles and labels around it are sized and
+  // placed by this.
+  const { nodeSizeScale } = displayConfig;
+  const radiusOf = useCallback(
+    (node: SimulationNode) => drawnRadius(node.id, connectionScale, nodeSizeScale),
+    [connectionScale, nodeSizeScale],
+  );
+
+  // Where the labels are on screen: the names of memories and those of clusters
+  // keep out of each other's way.
+  const labelBoxesRef = useRef<LabelBoxes>({ focus: [], clusters: [] });
 
   // Get hovered node from layout (for hand-tracking pre-select highlight)
   const hoveredLayoutNode = useMemo(() => {
@@ -1617,6 +1620,7 @@ function Scene({
         />
         <ClusterLabels
           groupRef={clusterLabelsRef}
+          boxes={labelBoxesRef}
           clusters={displayClusters}
           visible={clusterConfig.mode !== "none" && clusterConfig.showLabels}
           hoveredClusterId={hoveredClusterId}
@@ -1668,6 +1672,7 @@ function Scene({
           focusStates={focusStates}
           newNodeIds={newNodeIds}
           importanceScale={importanceScale}
+          connectionScale={connectionScale}
           pathNodeIds={pathNodeIds}
           pathSourceId={pathSourceId}
           pathTargetId={pathTargetId}
@@ -1681,12 +1686,7 @@ function Scene({
         {selectedLayoutNode && isShown(selectedLayoutNode.id) && (
           <SelectionHighlight
             node={selectedLayoutNode}
-            innerRadius={
-              selectedLayoutNode.radius * selectedSizeFactor * displayConfig.nodeSizeScale * 1.3
-            }
-            outerRadius={
-              selectedLayoutNode.radius * selectedSizeFactor * displayConfig.nodeSizeScale * 1.8
-            }
+            radius={radiusOf(selectedLayoutNode)}
             animatedPositions={animPositions}
             nodeIdToIdx={nodeIdToIdx}
           />
@@ -1698,9 +1698,7 @@ function Scene({
           <ExpansionFrontierRing
             node={selectedLayoutNode}
             count={frontierCount}
-            radius={
-              selectedLayoutNode.radius * selectedSizeFactor * displayConfig.nodeSizeScale * 2.4
-            }
+            radius={radiusOf(selectedLayoutNode) * SELECTION_RING.frontier}
             animatedPositions={animPositions}
             nodeIdToIdx={nodeIdToIdx}
           />
@@ -1715,23 +1713,27 @@ function Scene({
                 : null
             }
             pinchStrength={pinchStrength}
-            importanceScale={importanceScale}
+            radiusOf={radiusOf}
           />
         )}
 
-        {/* LOD Labels - only for selected/hovered/nearby nodes */}
+        {/* Names of the selected, the hovered and the nearest memories */}
         {displayConfig.showLabels && (
-          <LODLabels
-            nodes={layoutNodes}
-            selectedNode={selectedNode}
-            hoveredNode={hoveredNode}
-            labelFadeDistance={displayConfig.labelFadeDistance}
-            matchingIds={matchingIds}
-            recallOpen={recallOpen && spotlightActive}
-            isShown={isPresent}
-            animatedPositions={animPositions}
-            nodeIdToIdx={nodeIdToIdx}
-          />
+          <Suspense fallback={null}>
+            <NodeLabels
+              nodes={layoutNodes}
+              selectedId={selectedNode?.id}
+              hoveredId={hoveredNode?.id}
+              labelFadeDistance={displayConfig.labelFadeDistance}
+              matchingIds={matchingIds}
+              recallOpen={recallOpen && spotlightActive}
+              isShown={isPresent}
+              radiusOf={radiusOf}
+              animatedPositions={animPositions}
+              nodeIdToIdx={nodeIdToIdx}
+              boxes={labelBoxesRef}
+            />
+          </Suspense>
         )}
         {displayConfig.showLabels && (
           // Its font may still be loading. The scene does not wait for it.
@@ -1741,11 +1743,7 @@ function Scene({
               pinnedIds={recallOpen && spotlightActive ? matchingIds : null}
               labelledIds={[selectedNode?.id, hoveredNode?.id]}
               isShown={isPresent}
-              radiusOf={(node) =>
-                node.radius *
-                importanceSizeFactor(relativeImportance(node.importance, importanceScale)) *
-                displayConfig.nodeSizeScale
-              }
+              radiusOf={radiusOf}
               animatedPositions={animPositions}
               nodeIdToIdx={nodeIdToIdx}
             />
@@ -2285,6 +2283,7 @@ interface InstancedNodesProps {
   focusStates: Map<string, NodeFocusState>;
   newNodeIds?: Set<string>;
   importanceScale?: ImportanceRange | null;
+  connectionScale?: ConnectionScale | null;
   pathNodeIds?: Set<string>;
   pathSourceId?: string | null;
   pathTargetId?: string | null;
@@ -2312,6 +2311,7 @@ function InstancedNodes({
   focusStates,
   newNodeIds,
   importanceScale,
+  connectionScale,
   pathNodeIds,
   pathSourceId,
   pathTargetId,
@@ -2542,6 +2542,13 @@ function InstancedNodes({
     return mat;
   }, []);
 
+  // Each memory's radius at rest, by index. It follows from the links, so it is
+  // worked out when those change, not per frame.
+  const radii = useMemo(
+    () => Float32Array.from(nodes, (node) => drawnRadius(node.id, connectionScale)),
+    [nodes, connectionScale],
+  );
+
   // Animation state - recreate when node count changes
   const nodeCount = nodes.length;
   const scalesRef = useRef<Float32Array>(new Float32Array(0));
@@ -2662,6 +2669,8 @@ function InstancedNodes({
           targetScale = Math.max(targetScale, 1.3);
         }
       }
+      // Part of the eased scale, so a memory that gains links grows into its size.
+      targetScale *= radii[i];
       targetScalesRef.current[i] = targetScale;
 
       // Smooth scale animation. `??`, not `||`: a node hidden by time travel
@@ -2741,11 +2750,7 @@ function InstancedNodes({
       const px = ap.length > i * 3 ? ap[i * 3] : (node.x ?? 0);
       const py = ap.length > i * 3 + 1 ? ap[i * 3 + 1] : (node.y ?? 0);
       const pz = ap.length > i * 3 + 2 ? ap[i * 3 + 2] : (node.z ?? 0);
-      // Where this memory sits in the loaded overview's importance range:
-      // the one input for both its size and its resting light.
-      const relImportance = relativeImportance(node.importance, importanceScale);
-      const size =
-        node.radius * importanceSizeFactor(relImportance) * finalScale * nodeSizeScale;
+      const size = finalScale * nodeSizeScale;
       if (Number.isFinite(px + py + pz + size)) {
         // Exactly where its links, ring and label are drawn. Nothing may move a
         // memory on its own here: they would no longer meet.
@@ -2775,7 +2780,7 @@ function InstancedNodes({
         tempColor.set(node.color);
       }
 
-      const resting = restingBrightness(relImportance);
+      const resting = restingBrightness(relativeImportance(node.importance, importanceScale));
       let light: number;
       if (isSelected || isHovered || isSearchMatch || isInPath) {
         // Brighten selected/hovered/path/match nodes. Spotlight matches get an
@@ -2872,176 +2877,5 @@ function InstancedNodes({
       // bounding sphere on every frame.
       frustumCulled={false}
     />
-  );
-}
-
-/**
- * LOD Labels - Only render labels for nearby/selected/hovered nodes
- * Uses distance-based culling and limits max visible labels
- */
-interface LODLabelsProps {
-  nodes: SimulationNode[];
-  selectedNode: GraphNode | null;
-  hoveredNode: GraphNode | null;
-  matchingIds: Set<string>;
-  isShown: (id: string) => boolean;
-  labelFadeDistance?: number;
-  recallOpen: boolean;
-  animatedPositions: React.MutableRefObject<Float32Array>;
-  nodeIdToIdx: Map<string, number>;
-}
-
-function LODLabels({
-  nodes,
-  selectedNode,
-  hoveredNode,
-  matchingIds,
-  isShown,
-  labelFadeDistance = LABEL_DISTANCE_THRESHOLD,
-  recallOpen,
-  animatedPositions,
-  nodeIdToIdx,
-}: LODLabelsProps) {
-  const { camera } = useThree();
-  const [visibleNodes, setVisibleNodes] = useState<SimulationNode[]>([]);
-  const prevVisibleIdsRef = useRef<string[]>([]);
-
-  // Update visible labels based on camera distance (uses animated positions)
-  useFrame(() => {
-    const cameraPos = camera.position;
-    const ap = animatedPositions.current;
-    // While memories are named by RecallTitles, no others.
-    const titled = (activity.titles && recallOpen) || activity.titlesUp(performance.now());
-
-    const priorityNodes: SimulationNode[] = [];
-    const nearbyNodes: { node: SimulationNode; distance: number }[] = [];
-
-    nodes.forEach((node, i) => {
-      if (!isShown(node.id)) return;
-
-      const isSelected = selectedNode?.id === node.id;
-      const isHovered = hoveredNode?.id === node.id;
-      const isSearchMatch = matchingIds.has(node.id);
-
-      if (isSelected || isHovered) {
-        priorityNodes.push(node);
-        return;
-      }
-      if (titled) return;
-
-      const px = ap.length > i * 3 ? ap[i * 3] : (node.x ?? 0);
-      const py = ap.length > i * 3 + 1 ? ap[i * 3 + 1] : (node.y ?? 0);
-      const pz = ap.length > i * 3 + 2 ? ap[i * 3 + 2] : (node.z ?? 0);
-      const dx = px - cameraPos.x;
-      const dy = py - cameraPos.y;
-      const dz = pz - cameraPos.z;
-      const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-      if (distance < labelFadeDistance || isSearchMatch) {
-        nearbyNodes.push({ node, distance });
-      }
-    });
-
-    nearbyNodes.sort((a, b) => a.distance - b.distance);
-    const nearbyToShow = nearbyNodes
-      .slice(0, MAX_VISIBLE_LABELS - priorityNodes.length)
-      .map((n) => n.node);
-    const nextVisibleNodes = [...priorityNodes, ...nearbyToShow];
-    const nextVisibleIds = nextVisibleNodes.map((node) => node.id);
-    const prevVisibleIds = prevVisibleIdsRef.current;
-    const hasChanged =
-      nextVisibleIds.length !== prevVisibleIds.length ||
-      nextVisibleIds.some((id, index) => id !== prevVisibleIds[index]);
-
-    if (hasChanged) {
-      prevVisibleIdsRef.current = nextVisibleIds;
-      setVisibleNodes(nextVisibleNodes);
-    }
-  });
-
-  return (
-    <>
-      {visibleNodes.map((node) => (
-        <NodeLabel
-          key={node.id}
-          node={node}
-          isSelected={selectedNode?.id === node.id}
-          isHovered={hoveredNode?.id === node.id}
-          animatedPositions={animatedPositions}
-          nodeIdToIdx={nodeIdToIdx}
-        />
-      ))}
-    </>
-  );
-}
-
-interface NodeLabelProps {
-  node: SimulationNode;
-  isSelected: boolean;
-  isHovered: boolean;
-  animatedPositions: React.MutableRefObject<Float32Array>;
-  nodeIdToIdx: Map<string, number>;
-}
-
-function NodeLabel({
-  node,
-  isSelected,
-  isHovered,
-  animatedPositions,
-  nodeIdToIdx,
-}: NodeLabelProps) {
-  const groupRef = useRef<THREE.Group>(null);
-
-  const label = useMemo(() => {
-    const text = node.content.slice(0, 30);
-    return text.length < node.content.length ? text + "..." : text;
-  }, [node.content]);
-
-  // Track animated position each frame
-  useFrame(() => {
-    if (!groupRef.current) return;
-    const idx = nodeIdToIdx.get(node.id);
-    if (idx === undefined) return;
-    const ap = animatedPositions.current;
-    const off = idx * 3;
-    if (off + 2 < ap.length) {
-      groupRef.current.position.set(
-        ap[off],
-        ap[off + 1] + node.radius * 3 + 3,
-        ap[off + 2],
-      );
-    }
-  });
-
-  return (
-    <group
-      ref={groupRef}
-      position={[node.x ?? 0, (node.y ?? 0) + node.radius * 3 + 3, node.z ?? 0]}
-    >
-      <Billboard>
-        <Text
-          fontSize={2.5}
-          maxWidth={30}
-          color="#f1f5f9"
-          anchorX="center"
-          anchorY="bottom"
-          outlineWidth={0.1}
-          outlineColor="#000000"
-        >
-          {label}
-        </Text>
-        {(isSelected || isHovered) && (
-          <Text
-            position={[0, -1.5, 0]}
-            fontSize={1.5}
-            color="#94a3b8"
-            anchorX="center"
-            anchorY="top"
-          >
-            {node.type}
-          </Text>
-        )}
-      </Billboard>
-    </group>
   );
 }

@@ -2,6 +2,11 @@ import { useReducer, useEffect, useCallback } from 'react'
 import type { GraphNode, GraphEdge, GraphSnapshot } from '@/lib/types'
 import { normalizeNode, type RawNode } from '@/lib/normalizeNode'
 import { importanceRangeOf, type ImportanceRange } from '@/lib/importanceScale'
+import {
+  connectionReferenceOf,
+  countConnections,
+  type ConnectionReference,
+} from '@/lib/connectionScale'
 
 /**
  * The live, growing in-memory graph that sits on top of the immutable snapshot.
@@ -64,11 +69,17 @@ interface ExpandableGraphState {
   source: GraphSnapshot | null
   /**
    * Importance range of the overview this state was reset from: the scale
-   * size and glow are drawn on (see lib/importanceScale.ts). Set by `reset`
+   * resting light is drawn on (see lib/importanceScale.ts). Set by `reset`
    * only, so expansions and live arrivals never rescale the scene, and kept
    * through `detach` so the scene does not flicker while an overview loads.
    */
   overviewImportance: ImportanceRange | null
+  /**
+   * How connected that overview was: what sizes are measured against (see
+   * lib/connectionScale.ts). Set by `reset` only, for the same reason. A memory
+   * that gains links grows on this scale, and only that memory.
+   */
+  overviewConnections: ConnectionReference | null
 }
 
 type ExpandableGraphAction =
@@ -109,6 +120,7 @@ const INITIAL_STATE: ExpandableGraphState = {
   edgeIds: new Set(),
   source: null,
   overviewImportance: null,
+  overviewConnections: null,
 }
 
 function reducer(
@@ -150,6 +162,7 @@ function reducer(
         edgeIds,
         source: action.source,
         overviewImportance: importanceRangeOf(nodes),
+        overviewConnections: connectionReferenceOf(countConnections(nodes, edges)),
       }
     }
 
@@ -206,6 +219,7 @@ function reducer(
         edgeIds,
         source: state.source,
         overviewImportance: state.overviewImportance,
+        overviewConnections: state.overviewConnections,
       }
     }
 
@@ -261,6 +275,7 @@ function reducer(
         edgeIds,
         source: state.source,
         overviewImportance: state.overviewImportance,
+        overviewConnections: state.overviewConnections,
       }
     }
 
@@ -296,6 +311,7 @@ function reducer(
         edgeIds,
         source: state.source,
         overviewImportance: state.overviewImportance,
+        overviewConnections: state.overviewConnections,
       }
     }
 
@@ -334,8 +350,10 @@ export interface ExpandableGraph {
    * comes back unchanged still has to wait for its reset.
    */
   source: GraphSnapshot | null
-  /** Importance range of the loaded overview (the scale size and glow use). */
+  /** Importance range of the loaded overview (the scale resting light uses). */
   overviewImportance: ImportanceRange | null
+  /** How connected the loaded overview was (what sizes are measured against). */
+  overviewConnections: ConnectionReference | null
   expand: (payload: ExpandPayload) => void
   /** Merge live arrivals from the activity stream (never undoable). */
   append: (payload: AppendPayload) => void
@@ -414,6 +432,7 @@ export function useExpandableGraph(
     lastExpansion: state.lastExpansion,
     source: state.source,
     overviewImportance: state.overviewImportance,
+    overviewConnections: state.overviewConnections,
     expand,
     append,
     undoLastExpansion,

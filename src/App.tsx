@@ -16,6 +16,7 @@ import {
   syncRipple,
 } from './lib/choreography'
 import { importanceRangeOf } from './lib/importanceScale'
+import { connectionReferenceOf, countConnections } from './lib/connectionScale'
 import { normalizeNode } from './lib/normalizeNode'
 import { getDefaultHandBridgeUrl } from './lib/handBridge'
 import {
@@ -473,7 +474,7 @@ export default function App() {
     [edges],
   )
 
-  // The importance range size and glow are drawn on (lib/importanceScale): the
+  // The importance range resting light is drawn on (lib/importanceScale): the
   // loaded overview's own range, with its top cut at the max-importance filter.
   // That filter is applied here, not by the server, so it never resets the
   // reducer; without the cut, lowering it would leave everything still in view
@@ -485,6 +486,16 @@ export default function App() {
     if (!loaded) return null
     return maxImportanceFilter < loaded[1] ? ([loaded[0], maxImportanceFilter] as const) : loaded
   }, [hasGraph, graph.overviewImportance, data, maxImportanceFilter])
+
+  // How connected each loaded memory is, which is its size (lib/connectionScale).
+  // Counted over everything loaded, before any filter: hiding memories or links
+  // must not resize the rest. The nodes matter as well as the edges, because an
+  // expansion can load the missing end of a link that was already here.
+  const connectionScale = useMemo(() => {
+    const counts = countConnections(rawNodes, edges)
+    const frozen = hasGraph ? graph.overviewConnections : null
+    return { counts, reference: frozen ?? connectionReferenceOf(counts) }
+  }, [rawNodes, edges, hasGraph, graph.overviewConnections])
 
   // Apply archive threshold default on first successful load
   useEffect(() => {
@@ -1708,6 +1719,7 @@ export default function App() {
                 expansionAnchors={graph.expansionAnchors}
                 newNodeIds={graph.newNodeIds}
                 importanceScale={importanceScale}
+                connectionScale={connectionScale}
                 frontierCount={frontierCount}
                 searchTypeFilter={searchTypeFilter}
                 onReheatReady={handleReheatReady}
