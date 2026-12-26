@@ -285,8 +285,9 @@ Fibonacci index put every late arrival at the same pole).
    was opt-in. On by default is the point of the feature. The stream is read
    only and the toggle is one click.
 2. **Memory text is masked by default** (grey bar), with an eye toggle. The
-   reveal lasts for the session and is never persisted: a screen share next
-   week must not open with last week's reveal still on.
+   reveal lasted for the session at first. It is now remembered for the server
+   it was switched on for, until it is switched off or the user signs out: the
+   list is meant to be left open and read. Another store always starts masked.
 3. **The recency shimmer was removed**, not kept alongside. Two meanings for one
    channel is the thing being fixed.
 4. **Ambient edge particles were left alone** in this change. They ignored the

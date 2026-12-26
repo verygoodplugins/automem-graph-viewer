@@ -74,7 +74,7 @@ Light means *important or active*, nothing else. Resting brightness and size are
 - `useExpandableGraph` — the append-only in-memory graph that merges expanded neighborhoods (see invariants above)
 - `usePathfinding` — derives the paths from the two picked memories, the loaded edges and the relationship toggles, so hiding a type reroutes and showing it brings the path back. Ignores time travel and the tag filter on purpose (the time travel set is new on every playback frame)
 - `useLiveActivity` — subscribes to `/stream`, turns events into ticker rows, appends new memories/links, and fires the activity bus
-- `LiveActivityPanel` — mounts `useLiveActivity` and the ticker; owns pause / reveal / collapse state
+- `LiveActivityPanel` — mounts `useLiveActivity` and the ticker; owns pause / reveal / collapse state and which memory row is pressed
 - `ActivityTicker` / `Legend` — the live activity overlay (top-left) and the glow-grammar key (top-right)
 - `useOpenRecall` / `RecallCaption` — a recall opened from its ticker row: lights its memories through the search spotlight and loads the missing ones on request
 - `SearchResultsList` / `RecallBreakdown` — search results with a score bar per row, and the inspector's "Why it was recalled" section
