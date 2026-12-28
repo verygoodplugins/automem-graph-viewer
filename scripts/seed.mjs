@@ -356,7 +356,9 @@ async function main() {
 
   console.log('\n────────────────────────────────────────');
   console.log(`Done! ${created} memories, ${linked} relationships.`);
-  console.log(`Open: http://localhost:5173/?token=${TOKEN}`);
+  console.log('Open: http://localhost:5173/');
+  console.log('Sign in with the token you seeded with (--token, default: test-token).');
+  console.log('Signed in with another token already? Settings > Connection > Disconnect first.');
   console.log('────────────────────────────────────────\n');
 }
 

@@ -2,7 +2,6 @@ import http from 'node:http'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
-import url from 'node:url'
 
 const HOST = process.env.HOST || '0.0.0.0'
 const PORT = Number(process.env.PORT || 3000)
@@ -41,6 +40,20 @@ function send(res, statusCode, headers) {
   res.end()
 }
 
+/**
+ * The decoded path of a request, or undefined when it is malformed, such as `/%`.
+ * It keeps `..` as sent, which `new URL()` would resolve, so the check on the path sees it.
+ */
+function pathnameOf(requestUrl) {
+  // A proxy may send the whole address: `GET http://host/path`.
+  const target = requestUrl.replace(/^https?:\/\/[^/?#]*/i, '')
+  try {
+    return decodeURIComponent(target.split(/[?#]/, 1)[0])
+  } catch {
+    return undefined
+  }
+}
+
 async function tryServeFile(req, res, filePath, { cache } = { cache: 'none' }) {
   try {
     const fileStat = await stat(filePath)
@@ -72,8 +85,10 @@ const server = http.createServer(async (req, res) => {
     return send(res, 405, { 'Content-Type': 'text/plain; charset=utf-8' })
   }
 
-  const parsed = url.parse(req.url)
-  const pathname = decodeURIComponent(parsed.pathname || '/')
+  const pathname = pathnameOf(req.url)
+  if (pathname === undefined) {
+    return send(res, 400, { 'Content-Type': 'text/plain; charset=utf-8' })
+  }
 
   const requestedPath = pathname.replace(/^\/+/, '')
   const candidate = path.resolve(rootDir, requestedPath || 'index.html')
