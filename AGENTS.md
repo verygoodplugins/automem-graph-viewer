@@ -17,7 +17,7 @@ npm run seed         # Seed local DB with test data
 npm run seed:reset   # Reset + re-seed
 ```
 
-There is no test runner — `lint` + `typecheck` (both part of `build`) are the only static gates.
+Run `node --test` for the connection tests. They mock API calls and need no credentials.
 
 ## Architecture
 
