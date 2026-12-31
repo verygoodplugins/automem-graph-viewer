@@ -116,3 +116,27 @@ test('invalid input cannot send or save a key', async t => {
   assert.equal(api.mock.callCount(), 0)
   assert.equal(saved.size, 0)
 })
+
+test('the connection timeout covers the response body and releases the timer', async t => {
+  const timers = new Map()
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    timers.set(delay, callback)
+    return delay
+  })
+  t.mock.method(globalThis, 'clearTimeout', id => timers.delete(id))
+  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => ({
+    ok: true,
+    status: 200,
+    async json() {
+      timers.get(15000)()
+      assert.equal(signal.aborted, true)
+      throw new DOMException('Aborted', 'AbortError')
+    },
+  }))
+  await assert.rejects(connectToServer('https://chosen.example', 'example-key'), err => {
+    assert.match(describeConnectError(err, 'https://chosen.example'), /too long/)
+    return true
+  })
+  assert.equal(timers.size, 0)
+  assert.equal(saved.size, 0)
+})

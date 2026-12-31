@@ -70,24 +70,34 @@ export async function connectToServer(serverUrl: string, token: string): Promise
   const key = token.trim()
   if (!key) throw new Error('Enter your AutoMem API token.')
 
-  const response = await fetchApi(`${base}/graph/types`, {
-    headers: { 'X-API-Key': key },
-    cache: 'no-store',
-    signal: AbortSignal.timeout(15000),
-  })
-  if (response.status === 401 || response.status === 403) {
-    throw new Error('Access denied. Check the API token for this server and try again.')
-  }
-  if (!response.ok) {
-    throw new Error(`Could not verify access (HTTP ${response.status}). Check the AutoMem API URL.`)
-  }
-  // Some static hosts return the viewer HTML with status 200 for unknown paths.
-  const data = await response.json().catch((err) => {
-    if (err instanceof SyntaxError) return null
+  // Keep the timeout active through body parsing on browsers without AbortSignal.timeout.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await fetchApi(`${base}/graph/types`, {
+      headers: { 'X-API-Key': key },
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('Access denied. Check the API token for this server and try again.')
+    }
+    if (!response.ok) {
+      throw new Error(`Could not verify access (HTTP ${response.status}). Check the AutoMem API URL.`)
+    }
+    // Some static hosts return the viewer HTML with status 200 for unknown paths.
+    const data = await response.json().catch((err) => {
+      if (err instanceof SyntaxError) return null
+      throw err
+    })
+    if (!Array.isArray(data?.types)) {
+      throw new Error('Expected an AutoMem API response. Check the server URL and port.')
+    }
+  } catch (err) {
+    if (controller.signal.aborted) throw new DOMException('Connection timed out', 'TimeoutError')
     throw err
-  })
-  if (!Array.isArray(data?.types)) {
-    throw new Error('Expected an AutoMem API response. Check the server URL and port.')
+  } finally {
+    clearTimeout(timer)
   }
   localStorage.setItem(SERVER_KEY, base)
   localStorage.setItem(TOKEN_KEY, key)
