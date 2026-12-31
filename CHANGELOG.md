@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog, and this project uses
 [Conventional Commits](https://www.conventionalcommits.org/) with Release Please.
 
+## [0.7.1](https://github.com/verygoodplugins/automem-graph-viewer/compare/automem-graph-viewer-v0.7.0...automem-graph-viewer-v0.7.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* keep the seed token out of the output, and stop using url.parse() ([#58](https://github.com/verygoodplugins/automem-graph-viewer/issues/58)) ([6d73bc8](https://github.com/verygoodplugins/automem-graph-viewer/commit/6d73bc88e2e300d2c8541e66cf37bcb7d5ef419f))
+* **viewer:** verify API access before saving a connection ([#60](https://github.com/verygoodplugins/automem-graph-viewer/issues/60)) ([a2a9519](https://github.com/verygoodplugins/automem-graph-viewer/commit/a2a9519caeb439087b92a660b2a7d183fbe1a0e4))
+
 ## [0.7.0](https://github.com/verygoodplugins/automem-graph-viewer/compare/automem-graph-viewer-v0.6.0...automem-graph-viewer-v0.7.0) (2026-12-26)
 
 
