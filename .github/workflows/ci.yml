@@ -22,6 +22,7 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npm run lint
+      - run: node --test tests/connection.test.mjs
       - run: npm run build
       - name: Runtime smoke
         shell: bash

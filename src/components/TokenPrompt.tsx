@@ -1,7 +1,7 @@
 import { useState, FormEvent } from 'react'
 import { KeyRound, ArrowRight, AlertCircle, Server } from 'lucide-react'
-import { checkHealth, getConnectionInfo, setServerConfig } from '../api/client'
-import { HOSTED_SERVER_URL, describeConnectError, getDefaultServerUrl } from '../lib/serverUrl'
+import { connectToServer, getConnectionInfo } from '../api/client'
+import { describeConnectError, getDefaultServerUrl } from '../lib/serverUrl'
 
 interface TokenPromptProps {
   onSubmit: (token: string) => void
@@ -24,18 +24,14 @@ export function TokenPrompt({ onSubmit }: TokenPromptProps) {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!token.trim() || !serverUrl.trim()) return
+    if (isValidating || !token.trim() || !serverUrl.trim()) return
 
     setIsValidating(true)
     setError(null)
 
     try {
-      // Test connection to the server
-      await checkHealth(serverUrl)
-
-      // Store config and notify parent
-      setServerConfig(serverUrl, token)
-      onSubmit(token)
+      await connectToServer(serverUrl, token)
+      onSubmit(token.trim())
     } catch (err) {
       setError(describeConnectError(err, serverUrl))
     } finally {
@@ -74,18 +70,18 @@ export function TokenPrompt({ onSubmit }: TokenPromptProps) {
                 type="url"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                placeholder={linkServer ? 'https://' : HOSTED_SERVER_URL}
+                placeholder="https://"
                 className={`w-full pl-10 pr-4 py-3 bg-black/30 border border-white/10 rounded-lg focus:border-accent focus:ring-1 focus:ring-accent outline-none transition-colors placeholder-ink-3 ${
                   embedded ? 'text-ink-3' : 'text-ink'
                 }`}
-                readOnly={embedded}
+                readOnly={embedded || isValidating}
                 autoFocus={startedWithoutServer}
               />
             </div>
             <p className="mt-1 text-xs text-ink-4">
               {embedded
                 ? 'This page connects to the server it is served from'
-                : 'Your AutoMem server endpoint'}
+                : 'Use the API address without /mcp'}
             </p>
             {linkServer && (
               <p className="mt-2 text-xs text-ink-3 break-words">
@@ -109,6 +105,7 @@ export function TokenPrompt({ onSubmit }: TokenPromptProps) {
               </div>
               <input
                 type="password"
+                readOnly={isValidating}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="Enter your AutoMem API token"
@@ -119,7 +116,7 @@ export function TokenPrompt({ onSubmit }: TokenPromptProps) {
           </div>
 
           {error && (
-            <div className="flex items-center gap-2 text-danger text-sm p-3 bg-red-500/10 border border-red-500/20 rounded-lg">
+            <div role="alert" className="flex items-center gap-2 text-danger text-sm p-3 bg-red-500/10 border border-red-500/20 rounded-lg">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />
               {error}
             </div>
@@ -144,7 +141,7 @@ export function TokenPrompt({ onSubmit }: TokenPromptProps) {
           </button>
 
           <p className="text-xs text-ink-4 text-center">
-            Your credentials are stored locally and never sent to third parties.
+            The viewer sends your token to this server and saves it in this browser after verification.
           </p>
         </form>
 

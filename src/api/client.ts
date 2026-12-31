@@ -3,7 +3,7 @@ import { currentRelationType } from '../lib/edgeStyles'
 import { normalizeNode } from '../lib/normalizeNode'
 import { resolveTypeColors } from '../lib/palette'
 import { noteOwnRecall } from '../lib/ownRecalls'
-import { resolveConnection, type ResolvedConnection } from '../lib/connection'
+import { normalizeServerUrl, resolveConnection, type ResolvedConnection } from '../lib/connection'
 
 const SERVER_KEY = 'automem_server'
 const TOKEN_KEY = 'automem_token'
@@ -51,9 +51,56 @@ function getAuthHeaders(): HeadersInit {
   }
 }
 
-export function setServerConfig(serverUrl: string, token: string): void {
-  localStorage.setItem(SERVER_KEY, serverUrl)
-  localStorage.setItem(TOKEN_KEY, token)
+// A redirect could forward X-API-Key to a server the user never chose.
+function fetchApi(url: string, init: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, redirect: 'error' })
+}
+
+/**
+ * Verify the submitted pair before making it available to the rest of the app.
+ * /health is public. /graph/types requires the key without reading any memories.
+ */
+export async function connectToServer(serverUrl: string, token: string): Promise<void> {
+  const base = normalizeServerUrl(serverUrl)
+  if (!base) throw new Error('Enter an AutoMem API URL starting with http:// or https://.')
+  const entered = new URL(serverUrl.trim())
+  if (entered.username || entered.password || entered.search || entered.hash) {
+    throw new Error('Enter the AutoMem API URL without credentials, a query or a fragment.')
+  }
+  const key = token.trim()
+  if (!key) throw new Error('Enter your AutoMem API token.')
+
+  // Keep the timeout active through body parsing on browsers without AbortSignal.timeout.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await fetchApi(`${base}/graph/types`, {
+      headers: { 'X-API-Key': key },
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('Access denied. Check the API token for this server and try again.')
+    }
+    if (!response.ok) {
+      throw new Error(`Could not verify access (HTTP ${response.status}). Check the AutoMem API URL.`)
+    }
+    // Some static hosts return the viewer HTML with status 200 for unknown paths.
+    const data = await response.json().catch((err) => {
+      if (err instanceof SyntaxError) return null
+      throw err
+    })
+    if (!Array.isArray(data?.types)) {
+      throw new Error('Expected an AutoMem API response. Check the server URL and port.')
+    }
+  } catch (err) {
+    if (controller.signal.aborted) throw new DOMException('Connection timed out', 'TimeoutError')
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+  localStorage.setItem(SERVER_KEY, base)
+  localStorage.setItem(TOKEN_KEY, key)
 }
 
 export function isAuthenticated(): boolean {
@@ -194,7 +241,7 @@ export async function fetchGraphSnapshot(params: SnapshotParams = {}): Promise<G
   if (params.since) searchParams.set('since', params.since)
 
   const url = `${getApiBase()}/graph/snapshot?${searchParams}`
-  const response = await fetch(url, { headers: getAuthHeaders() })
+  const response = await fetchApi(url, { headers: getAuthHeaders() })
   const snapshot = await handleResponse<GraphSnapshot>(response)
 
   // Canonicalize colors at the chokepoint: everything downstream (the expand
@@ -233,13 +280,13 @@ export async function fetchGraphNeighbors(
   if (params.semanticLimit) searchParams.set('semantic_limit', String(params.semanticLimit))
 
   const url = `${getApiBase()}/graph/neighbors/${memoryId}?${searchParams}`
-  const response = await fetch(url, { headers: getAuthHeaders() })
+  const response = await fetchApi(url, { headers: getAuthHeaders() })
   const neighbors = await handleResponse<GraphNeighbors>(response)
   return { ...neighbors, edges: renameLegacyLinks(neighbors.edges) }
 }
 
 export async function fetchGraphStats(): Promise<GraphStats> {
-  const response = await fetch(`${getApiBase()}/graph/stats`, { headers: getAuthHeaders() })
+  const response = await fetchApi(`${getApiBase()}/graph/stats`, { headers: getAuthHeaders() })
   const stats = await handleResponse<GraphStats>(response)
   const by_relationship: Record<string, number> = {}
   for (const [stored, count] of Object.entries(stats.by_relationship ?? {})) {
@@ -321,7 +368,7 @@ export async function fetchRecall(query: string, limit: number = MAX_RECALL): Pr
   const settle = noteOwnRecall(query)
   let ids: string[] | undefined
   try {
-    const response = await fetch(url, { headers })
+    const response = await fetchApi(url, { headers })
     const recall = await handleResponse<RecallResponse>(response)
     ids = recall.results.map((r) => r.id)
     return recall
@@ -365,7 +412,7 @@ export async function updateMemory(
   memoryId: string,
   updates: { importance?: number; tags?: string[]; content?: string }
 ): Promise<void> {
-  const response = await fetch(`${getApiBase()}/memory/${memoryId}`, {
+  const response = await fetchApi(`${getApiBase()}/memory/${memoryId}`, {
     method: 'PATCH',
     headers: getAuthHeaders(),
     body: JSON.stringify(updates),
@@ -374,7 +421,7 @@ export async function updateMemory(
 }
 
 export async function deleteMemory(memoryId: string): Promise<void> {
-  const response = await fetch(`${getApiBase()}/memory/${memoryId}`, {
+  const response = await fetchApi(`${getApiBase()}/memory/${memoryId}`, {
     method: 'DELETE',
     headers: getAuthHeaders(),
   })
@@ -395,15 +442,9 @@ export function openActivityStream(signal: AbortSignal): Promise<Response> {
   if (!token) {
     return Promise.reject(new Error('No API token configured'))
   }
-  return fetch(`${getApiBase()}/stream`, {
+  return fetchApi(`${getApiBase()}/stream`, {
     headers: { 'X-API-Key': token, Accept: 'text/event-stream' },
     cache: 'no-store',
     signal,
   })
-}
-
-export async function checkHealth(serverUrl?: string): Promise<{ status: string }> {
-  const base = serverUrl || getApiBase()
-  const response = await fetch(`${base}/health`)
-  return handleResponse(response)
 }

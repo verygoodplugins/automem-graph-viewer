@@ -42,7 +42,9 @@ npm run build
 npm run start
 ```
 
-Default runtime URL: `http://localhost:3000`
+Open `http://localhost:3000`. If the FalkorDB browser already uses that port, run `PORT=3001 npm run start` and open `http://localhost:3001`.
+
+On a fresh local production install the connect form suggests `http://localhost:8001`. Change it if your API runs on a different port. During development, keep the Vite address to use its proxy. Enter your AutoMem API token. The viewer checks `GET /graph/types` before saving the connection in this browser. Use the final API URL because requests carrying the token reject redirects.
 
 ## Environment
 
